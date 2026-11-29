@@ -147,6 +147,25 @@ def flattened_args() -> str:
     )
 
 
+#: The adopter sets PRE_COMMIT_PYTHON AFTER the include, as a Makefile
+#: that overrides a standard.mk default naturally does.
+LATE = MAKEFILE.replace(
+    "PRE_COMMIT_PYTHON = PYTHONPATH=$(STUB_DIR) python3\n", ""
+) + "PRE_COMMIT_PYTHON = PYTHONPATH=$(STUB_DIR) python3\n"
+
+
+def parse_time_exports() -> str:
+    """The setup exports as `:=`: expanded where standard.mk is parsed."""
+    text = FIXED
+    for var in ("_STD_GIT_HOOK", "_STD_HOOK_TYPES_SH"):
+        text = _undo(
+            text,
+            rf"^setup: export {var} = \$\({var}_TEXT\)$",
+            f"setup: export {var} := $$({var}_TEXT)",
+        )
+    return text
+
+
 def predates() -> str:
     """A standard.mk from before pre-commit-hook-impl, as an older branch has:
     no rule, and not listed either. (Listed with no rule, it would be a phony
@@ -175,6 +194,9 @@ class _Scenario(unittest.TestCase):
 
     def std(self) -> str:
         return FIXED
+
+    def makefile(self) -> str:
+        return MAKEFILE
 
     def setUp(self) -> None:
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -206,7 +228,7 @@ class _Scenario(unittest.TestCase):
         self.main.mkdir()
         _git(self.main, "init", "-q", "-b", "main", env=self.env)
         (self.main / "standard.mk").write_text(self.std(), "utf-8")
-        (self.main / "Makefile").write_text(MAKEFILE, "utf-8")
+        (self.main / "Makefile").write_text(self.makefile(), "utf-8")
         (self.main / ".pre-commit-config.yaml").write_text(
             json.dumps(CONFIG) + "\n"
         )
@@ -400,6 +422,40 @@ class SabotagedFlattenedArgs(_Scenario):
         broken = self.push_exact(self.main, str(self.main.resolve()))
         self.assertEqual(len(broken), 1, broken)
         self.assertIn("a push from main gave", broken[0])
+
+
+
+class SetupReadsLateSettings(_Scenario):
+    """A PRE_COMMIT_PYTHON set after the include is the one setup reads."""
+
+    def makefile(self) -> str:
+        return LATE
+
+    def test_late_pre_commit_python_installs_every_type(self):
+        self.setup_in(self.main)
+        self.assertLessEqual({"pre-commit", "pre-push"}, set(self.hooks()))
+
+
+class SabotagedParseTimeExport(_Scenario):
+    """`:=` captures the adopter's settings before it has made them."""
+
+    def std(self) -> str:
+        return parse_time_exports()
+
+    def makefile(self) -> str:
+        return LATE
+
+    def test_a_stale_capture_is_caught(self):
+        r = subprocess.run(
+            ["make", "-s", "--no-print-directory", "-C", str(self.main),
+             "setup"],
+            capture_output=True, text=True, env=self.env, timeout=120,
+        )
+        types = set(self.hooks())
+        self.assertTrue(
+            r.returncode != 0 or "pre-push" not in types,
+            f"setup read the late PRE_COMMIT_PYTHON under `:=`: {types}",
+        )
 
 
 if __name__ == "__main__":

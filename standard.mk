@@ -387,7 +387,7 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 # back into "$$@" -- bash's printf %q may write $'...', which dash cannot
 # read -- and make never expands or splits the values. stdin (pre-push's
 # ref lines) is inherited through the exec.
-define _STD_GIT_HOOK
+define _STD_GIT_HOOK_TEXT
 #!/usr/bin/env bash
 # Installed by `make setup` (standard.mk) for every hook type the config
 # declares. Every worktree shares this file, so it names no interpreter:
@@ -450,7 +450,7 @@ _std_same = $(and $(findstring $(strip $1),$(strip $2)),$(findstring \
     $(strip $2),$(strip $1)))
 _STD_PC_ON_PATH = $(or $(call _std_same,$(PRE_COMMIT),pre-commit),$(call \
     _std_same,$(PRE_COMMIT),$(DEV_RUN) pre-commit))
-define _STD_HOOK_TYPES_SH
+define _STD_HOOK_TYPES_SH_TEXT
 if err=$$($(PRE_COMMIT_PYTHON) -c 'import pre_commit' 2>&1); then
     $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'
     exit
@@ -489,10 +489,13 @@ _STD_HOOK_TYPES = sh -c "$$_STD_HOOK_TYPES_SH"
 # script into every recipe's environment, and an adopter's environment
 # budget is real -- msys xargs refuses to start when the environment eats
 # its argument space (doppler's test_make_env_budget went red at 3815 of
-# 3500 bytes on the re-vendor). `:=` expands each once, here, as the
-# global export used to.
-setup: export _STD_GIT_HOOK := $(_STD_GIT_HOOK)
-setup: export _STD_HOOK_TYPES_SH := $(_STD_HOOK_TYPES_SH)
+# 3500 bytes on the re-vendor). `=`, not `:=`: each expands when setup
+# runs, as the global export of a recursive define did, so a PRE_COMMIT,
+# PRE_COMMIT_PYTHON, DEV_RUN or UV the adopter sets AFTER the include is
+# the one the scripts read. The texts live under *_TEXT names so the
+# exported value is no self-reference.
+setup: export _STD_GIT_HOOK = $(_STD_GIT_HOOK_TEXT)
+setup: export _STD_HOOK_TYPES_SH = $(_STD_HOOK_TYPES_SH_TEXT)
 
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)

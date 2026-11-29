@@ -245,6 +245,7 @@ endif
 # ── Universal targets ────────────────────────────────────────────────────────
 
 STD_TARGETS += all help setup clean test test-fast lint format install-deps
+STD_TARGETS += pre-commit-hook-impl
 
 .DEFAULT_GOAL := all
 
@@ -355,9 +356,42 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 
 # Project dependencies plus the git hook. There is deliberately no second
 # deps-ish target: `install` was a strict subset of this and has been folded in.
+#
+# The hook is written here, not by `pre-commit install`. Git worktrees share
+# one hooks directory, and `pre-commit install` bakes an absolute
+# interpreter path (INSTALL_PYTHON) into the hook: `make setup` in any
+# worktree repointed every checkout's commits at that worktree's venv, and
+# removing the worktree left them pointing at nothing (doppler-dsp/doppler
+# #3360). This hook names no interpreter. It runs from the checkout the
+# commit is made in, and asks that checkout's own Makefile how pre-commit
+# runs (pre-commit-hook-impl, below), so its bytes are the same from every
+# worktree and installing it again changes nothing for anyone else.
+define _STD_PRE_COMMIT_HOOK
+#!/usr/bin/env bash
+# Installed by `make setup` (standard.mk). Every worktree shares this
+# file, so it names no interpreter: it runs the pre-commit of the
+# checkout the commit is made in, as that checkout's Makefile says.
+here="$$(cd "$$(dirname "$$0")" && pwd)"
+top="$$(git rev-parse --show-toplevel)" || exit 1
+cd "$$top" || exit 1
+exec make -s --no-print-directory pre-commit-hook-impl \
+    STD_HOOK_DIR="$$here"
+endef
+export _STD_PRE_COMMIT_HOOK
+
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)
-	$(PRE_COMMIT) install
+	@h=$$(git rev-parse --git-path hooks/pre-commit) || exit 1; \
+	 mkdir -p "$$(dirname "$$h")" || exit 1; \
+	 printf '%s\n' "$$_STD_PRE_COMMIT_HOOK" > "$$h" \
+	   && chmod +x "$$h" \
+	   && echo "setup: pre-commit hook at $$h (runs each checkout's own)"
+
+# What the hook runs, in the checkout it runs in: that checkout's
+# PRE_COMMIT, the one place a repo says how pre-commit runs.
+pre-commit-hook-impl: ## (run by the git hook) this checkout's pre-commit
+	@$(PRE_COMMIT) hook-impl --config=.pre-commit-config.yaml \
+	    --hook-type=pre-commit --hook-dir "$(STD_HOOK_DIR)" --
 
 clean: ## Remove build artifacts
 	$(if $(CLEAN_PATHS),rm -rf $(CLEAN_PATHS))
@@ -2159,7 +2193,8 @@ _STD_DESC = d=$$($(_STD_RULE_LINES) $(MAKEFILE_LIST) \
 # the file knows the menu. Anything unmatched (i.e. LOCAL_TARGETS) falls
 # into "Local", the correct home for repo-specific targets.
 _STD_SECTION = case "$$t" in \
-    all|help|setup|clean|test|test-fast|lint|format|install-deps) \
+    all|help|setup|pre-commit-hook-impl|clean|test|test-fast|lint|format|\
+    install-deps) \
         tsec="Core";; \
     lint-*) tsec="Lint";; \
     test-all|gates|gates-check|gates-home-check) tsec="Aggregates";; \

@@ -44,18 +44,24 @@ FIXED = STD.read_text(encoding="utf-8")
 #: The fake pre-commit, committed into the scratch repo so each checkout has
 #: its own copy at its own path. `install` bakes that path into the shared
 #: hook, as pre-commit bakes INSTALL_PYTHON; `hook-impl` logs who ran.
-FAKE = """#!/bin/sh
-case "$1" in
-install)
-    h=$(git rev-parse --git-path hooks/pre-commit)
-    mkdir -p "$(dirname "$h")"
-    printf '#!/bin/sh\\nexec %s hook-impl --hook-type=pre-commit "$@"\\n' \\
-        "$0" > "$h"
-    chmod +x "$h" ;;
-hook-impl)
-    t=$(printf '%s\\n' "$@" | sed -n 's/^--hook-type=//p')
-    echo "$(cd "$(dirname "$0")/.." && pwd) $t" >> "$RAN_LOG" ;;
-esac
+FAKE = """#!/usr/bin/env python3
+import json, os, stat, subprocess, sys
+here = os.path.abspath(sys.argv[0])
+args = sys.argv[1:]
+if args[0] == "install":
+    h = subprocess.run(["git", "rev-parse", "--git-path", "hooks/pre-commit"],
+                       capture_output=True, text=True, check=True).stdout.strip()
+    os.makedirs(os.path.dirname(h) or ".", exist_ok=True)
+    with open(h, "w") as f:
+        f.write("#!/bin/sh\\nexec %s hook-impl --hook-type=pre-commit -- \\"$@\\"\\n" % here)
+    os.chmod(h, os.stat(h).st_mode | stat.S_IXUSR)
+elif args[0] == "hook-impl":
+    t = next(a.split("=", 1)[1] for a in args if a.startswith("--hook-type="))
+    argv = args[args.index("--") + 1:] if "--" in args else []
+    stdin = sys.stdin.read() if t == "pre-push" else ""
+    checkout = os.path.dirname(os.path.dirname(here))
+    with open(os.environ["RAN_LOG"], "a") as f:
+        f.write(json.dumps([checkout, t, argv, stdin]) + "\\n")
 """
 
 #: pre_commit.clientlib as far as standard.mk's loader call needs it.
@@ -121,6 +127,26 @@ def no_fallback() -> str:
     )
 
 
+def flattened_args() -> str:
+    """git's args flattened to "$*" and expanded by make, as before."""
+    text = _undo(
+        FIXED,
+        r"^    args=\n    for a in .*?\n    done\n.*?exec make -s "
+        r"--no-print-directory pre-commit-hook-impl\n",
+        "    exec make -s --no-print-directory pre-commit-hook-impl \\\\\n"
+        "        STD_HOOK_DIR=\"$$here\" STD_HOOK_TYPE=\"$$type\" "
+        "STD_HOOK_ARGS=\"$$*\"\n",
+    )
+    return _undo(
+        text,
+        r"^pre-commit-hook-impl: ([^\n]*)\n(?:\t[^\n]*\n)+",
+        "pre-commit-hook-impl: \\1\n"
+        "\t@$(PRE_COMMIT) hook-impl --config=.pre-commit-config.yaml \\\\\n"
+        "\t    --hook-type=\"$(or $(STD_HOOK_TYPE),pre-commit)\" \\\\\n"
+        "\t    --hook-dir \"$(STD_HOOK_DIR)\" -- $(STD_HOOK_ARGS)\n",
+    )
+
+
 def predates() -> str:
     """A standard.mk from before pre-commit-hook-impl, as an older branch has:
     no rule, and not listed either. (Listed with no rule, it would be a phony
@@ -173,7 +199,9 @@ class _Scenario(unittest.TestCase):
             GIT_COMMITTER_NAME="t",
             GIT_COMMITTER_EMAIL="t@example.invalid",
         )
-        remote = self.tmp / "remote.git"
+        # a space and a `$`: what flattening or make expansion would break
+        self.remote = self.tmp / "remote $X with space.git"
+        remote = self.remote
         _git(self.tmp, "init", "-q", "--bare", str(remote), env=self.env)
         self.main.mkdir()
         _git(self.main, "init", "-q", "-b", "main", env=self.env)
@@ -213,8 +241,9 @@ class _Scenario(unittest.TestCase):
         """Run git in ``where``; return (rc, stderr, [(checkout, type)])."""
         self.log.write_text("")
         r = _git(where, *git_args, env=self.env, check=False)
-        rows = [tuple(l.split(" ", 1)) for l in self.log.read_text()
-                .splitlines() if l]
+        self.records = [json.loads(l) for l in self.log.read_text()
+                        .splitlines() if l]
+        rows = [(c, t) for c, t, _, _ in self.records]
         return r.returncode, r.stderr, rows
 
     def commit(self, where: pathlib.Path):
@@ -222,6 +251,24 @@ class _Scenario(unittest.TestCase):
         f.write_text((f.read_text() if f.exists() else "") + "x")
         _git(where, "add", "change.txt", env=self.env)
         return self.ran("commit", "-q", "-m", "c", where=where)
+
+    def push_exact(self, where: pathlib.Path, ran_in: str) -> list[str]:
+        """Push HEAD from ``where``: hook-impl must see git's argv and stdin.
+
+        pre-push gets the remote's name and URL as arguments and one ref
+        line on stdin, `<local ref> <local sha> <remote ref> <remote sha>`:
+        pushing `HEAD` names the local ref HEAD, and a new branch's remote
+        sha is all zeros."""
+        branch = _git(where, "rev-parse", "--abbrev-ref", "HEAD",
+                      env=self.env).stdout.strip()
+        sha = _git(where, "rev-parse", "HEAD", env=self.env).stdout.strip()
+        rc, err, rows = self.ran("push", "-q", "origin", "HEAD", where=where)
+        want = [ran_in, "pre-push", ["origin", str(self.remote)],
+                f"HEAD {sha} refs/heads/{branch} {'0' * 40}\n"]
+        if rc or self.records != [want]:
+            return [f"a push from {where.name} gave {self.records} "
+                    f"not [{want}] ({err.strip()})"]
+        return []
 
     def shared_invariant(self) -> list[str]:
         """Each way `setup in B changes A` shows here, as a message."""
@@ -269,6 +316,7 @@ class _Scenario(unittest.TestCase):
                 f"an older branch did not fall back to its venv: {rows} "
                 f"({err.strip()})"
             )
+        broken += self.push_exact(self.wt, str(self.wt.resolve() / ".venv"))
         shutil.rmtree(self.wt / ".venv")
         rc, err, rows = self.commit(self.wt)
         if rc == 0 or rows:
@@ -284,6 +332,13 @@ class SetupSharesOneHook(_Scenario):
 
     def test_every_declared_hook_is_shared_and_runs_its_own_checkout(self):
         self.assertEqual(self.shared_invariant(), [])
+
+    def test_a_push_reaches_hook_impl_exactly(self):
+        """git's argv (a URL with a space and a `$`) and stdin, unchanged."""
+        self.setup_in(self.main)
+        self.assertEqual(
+            self.push_exact(self.main, str(self.main.resolve())), []
+        )
 
     def test_both_declared_types_are_installed(self):
         self.setup_in(self.main)
@@ -331,6 +386,20 @@ class SabotagedNoFallback(_Scenario):
             any(b.startswith("an older branch did not fall back") for b in broken),
             broken,
         )
+
+
+
+class SabotagedFlattenedArgs(_Scenario):
+    """git's args as "$*" through make must not reach hook-impl exactly."""
+
+    def std(self) -> str:
+        return flattened_args()
+
+    def test_a_flattened_push_is_caught(self):
+        self.setup_in(self.main)
+        broken = self.push_exact(self.main, str(self.main.resolve()))
+        self.assertEqual(len(broken), 1, broken)
+        self.assertIn("a push from main gave", broken[0])
 
 
 if __name__ == "__main__":

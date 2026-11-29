@@ -173,12 +173,19 @@ _WS_RUN = re.compile(r"\s{2,}")
 def _blank_fences(text: str) -> str:
     """*text* with every fenced block's lines emptied, line count kept.
 
+    Lines are split at "\\n" alone, the one way every helper here counts
+    them: `str.splitlines` also breaks at "\\r", "\\x0c" and U+2028, so
+    one of those inside a fence became a line of its own and every line
+    number after it was one too many.
+
     >>> _blank_fences("a\\n```\\n`x  y`\\n```\\nb\\n")
     'a\\n\\n\\n\\nb\\n'
+    >>> _blank_fences("```\\nx\\u2028y\\n```\\nb")
+    '\\n\\n\\nb'
     """
     out: List[str] = []
     fence = ""
-    for line in text.splitlines(keepends=True):
+    for line in text.split("\n"):
         m = _FENCE.match(line)
         if fence:
             if (
@@ -187,13 +194,13 @@ def _blank_fences(text: str) -> str:
                 and len(m.group(1)) >= len(fence)
             ):
                 fence = ""
-            out.append("\n")
+            out.append("")
         elif m:
             fence = m.group(1)
-            out.append("\n")
+            out.append("")
         else:
             out.append(line)
-    return "".join(out)
+    return "\n".join(out)
 
 
 def code_spans(text: str) -> List[Tuple[int, str]]:
@@ -278,7 +285,7 @@ def _span_error(where: str, content: str) -> str:
 # one and a lookup by the other name different lines.
 
 _ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\([ntr])")
-_ITEM = re.compile(r"( *)([-+*]|\d{1,9}[.)])( +|$)")
+_ITEM = re.compile(r"( *)([-+*]|\d{1,9}[.)])([ \t]+|$)")
 
 
 def _blank_indented(text: str) -> str:
@@ -289,7 +296,10 @@ def _blank_indented(text: str) -> str:
     margin at the top level), and runs while lines stay that deep or are
     blank. A paragraph's continuation line is never one however deep, nor
     is a line four columns into a ``- `` item, whose content starts at two.
-    Spaces only: a fragment's indent is spaces.
+    Spaces only: a fragment's indent is spaces. Every approximation errs
+    toward prose, so toward a refusal: code right after a heading, a gap
+    of five or more spaces after a marker, ``* * *`` read as an item and a
+    line indented by tabs are all checked as prose.
 
     >>> _blank_indented("- x\n\n        a\\nb\n- y\\n")
     '- x\n\n\n- y\\n'
@@ -321,7 +331,10 @@ def _blank_indented(text: str) -> str:
             while len(stack) > 1 and stack[-1] > indent:
                 stack.pop()
         if item:
-            gap = len(item.group(3) or " ")
+            # A tab after the marker: its content is placed past where a
+            # tab could reach, so a misjudged line is read as prose and
+            # checked, never passed as code.
+            gap = 4 if "\t" in item.group(3) else len(item.group(3) or " ")
             stack.append(indent + len(item.group(2)) + gap)
         out.append(line)
         blank = False

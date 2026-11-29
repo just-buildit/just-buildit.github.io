@@ -259,6 +259,58 @@ def _span_error(where: str, content: str) -> str:
     )
 
 
+# ── literal escapes ──────────────────────────────────────────────────────────
+# A fragment written through an escaped string -- a shell `printf '%s'`, a
+# JSON or Python literal -- carries its line breaks as the two characters
+# backslash and `n`. Markdown renders those verbatim, so the entry ships as
+# one line with `\n` through it: just-makeit's 0.140.0 notes did
+# (just-makeit gh-2963), caught only by reading the assembled section.
+#
+# Outside a code span or fenced block, an odd run of backslashes before `n`,
+# `t` or `r` is refused. An even run is the author escaping the backslash
+# (`\\n` renders as `\n`), which is deliberate, and so is anything inside a
+# span or a fence, where a backslash is content. A Windows path or a regex
+# in prose (`C:\new`) trips it too; a code span is where those belong.
+
+_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\([ntr])")
+
+
+def literal_escapes(text: str) -> List[Tuple[int, str]]:
+    r"""(line, escape) of each literal backslash escape outside code.
+
+    >>> literal_escapes("- **a.** One.\\nTwo.\\tThree")
+    [(1, '\\n'), (1, '\\t')]
+    >>> literal_escapes("- a `x\\n` b\n\n```\nx\\n\n```\n- ``y\\r``\n")
+    []
+    >>> literal_escapes("- escaped \\\\n, but not \\\\\\n\n- x\\r")
+    [(1, '\\n'), (2, '\\r')]
+    """
+    flat = _blank_fences(text)
+    plain = list(flat)
+    for off, content in code_spans(flat):
+        # `off` is where the opening ticks start; blank them, the content
+        # and the closing ticks, keeping line breaks so lines still count.
+        ticks = len(flat[off:]) - len(flat[off:].lstrip("`"))
+        for i in range(off, off + len(content) + 2 * ticks):
+            if plain[i] != "\n":
+                plain[i] = " "
+    flat = "".join(plain)
+    return [
+        (flat.count("\n", 0, m.start()) + 1, "\\" + m.group(1))
+        for m in _ESCAPE.finditer(flat)
+    ]
+
+
+def _escape_error(where: str, escape: str) -> str:
+    return (
+        f"{where}: a literal `{escape}` outside a code span, which renders as "
+        "those two characters. That is text written through an escaped "
+        "string (printf, JSON, a Python literal): put the real line break or "
+        "tab in. If the backslash is meant -- a Windows path or a regex, "
+        "such as `C:\\new` -- put it in a code span"
+    )
+
+
 # ── fragments ────────────────────────────────────────────────────────────────
 
 
@@ -273,7 +325,8 @@ def fragment_errors(
     carry no ``### `` line -- the directory is its heading, and a heading in
     the body captures every fragment promoted after it (doppler 0.43.0
     published five ``changed/`` entries under **Removed** that way). Nor may
-    a code span in it hold a run of whitespace (see ``span_runs``).
+    a code span in it hold a run of whitespace (see ``span_runs``), nor
+    its prose a literal backslash escape (see ``literal_escapes``).
     """
     base = root / frag_dir
     if not base.is_dir():
@@ -308,6 +361,8 @@ def fragment_errors(
                 )
         for n, content in span_runs(entry):
             errs.append(_span_error(f"{rel} line {n}", content))
+        for n, escape in literal_escapes(entry):
+            errs.append(_escape_error(f"{rel} line {n}", escape))
     return errs
 
 
@@ -606,6 +661,18 @@ def check(
                 base_spans.remove(c)
             else:
                 problems.append(_span_error(f"{changelog} [Unreleased]", c))
+        # The same way in for a literal escape, ratcheted the same way: by
+        # the line that holds it, so one already at the base is not new.
+        base_body = unreleased_body(show(base, changelog))
+        head_body = unreleased_body(show("HEAD", changelog))
+        base_lines = base_body.splitlines()
+        base_esc = [base_lines[n - 1] for n, _ in literal_escapes(base_body)]
+        for n, e in literal_escapes(head_body):
+            line = head_body.splitlines()[n - 1]
+            if line in base_esc:
+                base_esc.remove(line)
+            else:
+                problems.append(_escape_error(f"{changelog} [Unreleased]", e))
         code = [p for _, p in changed if _under(p, code_paths)]
         if code and not added and not consumed:
             problems.append(

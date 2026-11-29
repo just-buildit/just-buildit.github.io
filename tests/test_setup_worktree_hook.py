@@ -1,32 +1,34 @@
-"""`make setup` in one worktree does not change what another one commits with.
+"""`make setup` in one worktree does not change what another one runs.
 
-Git worktrees share one hooks directory. ``pre-commit install`` writes its
+Git worktrees share one hooks directory. ``pre-commit install`` writes each
 hook there with an absolute interpreter path baked in (``INSTALL_PYTHON``),
 so ``make setup`` in worktree B repointed every checkout's commits at B's
 venv, and removing B left them pointing at nothing (doppler-dsp/doppler
-#3360). ``setup`` now writes a hook that names no interpreter: it runs from
-the checkout the commit is made in and asks that checkout's own Makefile
-(``pre-commit-hook-impl``, which calls its ``PRE_COMMIT``).
+#3360). ``setup`` now writes, for every hook type the config declares, one
+fixed text that names no interpreter: it runs from the checkout the commit
+or push is made in and asks that checkout's own Makefile
+(``pre-commit-hook-impl``, which calls its ``PRE_COMMIT``). A checkout whose
+``standard.mk`` predates that target falls back to its own
+``.venv/bin/pre-commit``, and with neither it fails, naming the cause.
 
-The scenario is a scratch repository with a main checkout and a worktree.
-``PRE_COMMIT`` is a fake with both of pre-commit's faces: ``install`` writes
-a hook that bakes in the path of the checkout it was run from, exactly as
-the real one bakes its interpreter, and ``hook-impl`` records which checkout
-ran it. The invariant:
+The scenario is a scratch repository with a main checkout, a worktree and a
+bare remote. ``PRE_COMMIT`` is a fake with both of pre-commit's faces:
+``install`` writes a hook that bakes in the path of the checkout it ran from,
+exactly as the real one bakes its interpreter, and ``hook-impl`` records
+which checkout ran it and for which hook type. The config declares
+``pre-commit`` and ``pre-push``. It is JSON, which is YAML, and
+``PRE_COMMIT_PYTHON`` runs standard.mk's own loader code against a stub
+``pre_commit.clientlib`` that reads it, so the types come through the same
+code a real repo runs.
 
-- ``setup`` in the worktree leaves the shared hook's bytes as ``setup`` in
-  the main checkout wrote them;
-- a commit in each checkout runs that checkout's own ``PRE_COMMIT``;
-- removing the worktree leaves the main checkout's commits working.
-
-``SabotagedSetup`` runs the same scenario against a ``standard.mk`` whose
-``setup`` is the old ``$(PRE_COMMIT) install`` and requires the invariant to
-BREAK: a test that passes either way is not holding anything. Stdlib only;
-needs git and GNU make.
+Each ``Sabotaged*`` class runs a scenario against a standard.mk with one
+part of the fix undone and requires it to BREAK, so no test here passes
+both ways. Stdlib only; needs git, bash and GNU make.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -37,6 +39,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STD = ROOT / "standard.mk"
+FIXED = STD.read_text(encoding="utf-8")
 
 #: The fake pre-commit, committed into the scratch repo so each checkout has
 #: its own copy at its own path. `install` bakes that path into the shared
@@ -46,12 +49,22 @@ case "$1" in
 install)
     h=$(git rev-parse --git-path hooks/pre-commit)
     mkdir -p "$(dirname "$h")"
-    printf '#!/bin/sh\\nexec %s hook-impl "$@"\\n' "$0" > "$h"
+    printf '#!/bin/sh\\nexec %s hook-impl --hook-type=pre-commit "$@"\\n' \\
+        "$0" > "$h"
     chmod +x "$h" ;;
 hook-impl)
-    echo "$(cd "$(dirname "$0")" && pwd)" >> "$RAN_LOG" ;;
+    t=$(printf '%s\\n' "$@" | sed -n 's/^--hook-type=//p')
+    echo "$(cd "$(dirname "$0")/.." && pwd) $t" >> "$RAN_LOG" ;;
 esac
 """
+
+#: pre_commit.clientlib as far as standard.mk's loader call needs it.
+STUB = (
+    "import json\n"
+    "def load_config(path):\n"
+    "    with open(path) as f:\n"
+    "        return json.load(f)\n"
+)
 
 MAKEFILE = (
     "TEST_CMD = @echo test\n"
@@ -59,12 +72,66 @@ MAKEFILE = (
     "CLEAN_PATHS = dist/\n"
     "override VENDORED_FILES =\n"
     "SYNC_CMD = @true\n"
-    "PRE_COMMIT = $(CURDIR)/fake-pc\n"
+    "PRE_COMMIT = $(CURDIR)/bin/pre-commit\n"
+    "PRE_COMMIT_PYTHON = PYTHONPATH=$(STUB_DIR) python3\n"
     "include standard.mk\n"
 )
 
+CONFIG = {"default_install_hook_types": ["pre-commit", "pre-push"],
+          "repos": []}
 
-def _git(cwd: pathlib.Path, *args: str, env=None) -> str:
+
+def _undo(text: str, pattern: str, repl: str) -> str:
+    """``text`` with one part of the fix undone; refuses a stale pattern."""
+    new, n = re.subn(pattern, repl, text, count=1, flags=re.M | re.S)
+    if n != 1:
+        raise AssertionError(f"sabotage pattern no longer matches: {pattern}")
+    return new
+
+
+# The variants are built when a sabotage test runs, never at import: with
+# the REAL standard.mk sabotaged by hand, SetupSharesOneHook must still load
+# and judge it, rather than the module failing on a pattern that moved.
+
+
+def old_setup() -> str:
+    """setup as it was: pre-commit's own installer."""
+    return _undo(
+        FIXED,
+        r"^setup: (## [^\n]*)\n(?:\t[^\n]*\n)+",
+        "setup: \\1\n\t$(SYNC_CMD)\n\t$(PRE_COMMIT) install\n",
+    )
+
+
+def only_pre_commit() -> str:
+    """The config's types ignored: pre-commit only."""
+    return _undo(
+        FIXED,
+        r"^\t@types=\$\$\(\$\(_STD_HOOK_TYPES\)\) \|\| exit 1; \\$",
+        "\t@types=pre-commit; \\\\",
+    )
+
+
+def no_fallback() -> str:
+    """The hook without its fallback to the checkout's own venv."""
+    return _undo(
+        FIXED,
+        r'^if \[ -x "\$\$top/\.venv/bin/pre-commit" \]; then\n.*?\nfi\n',
+        "",
+    )
+
+
+def predates() -> str:
+    """A standard.mk from before pre-commit-hook-impl, as an older branch has:
+    no rule, and not listed either. (Listed with no rule, it would be a phony
+    target make calls up to date, which no real older file is.)"""
+    text = _undo(
+        old_setup(), r"^pre-commit-hook-impl: [^\n]*\n(?:\t[^\n]*\n)+", ""
+    )
+    text = _undo(text, r"^STD_TARGETS \+= pre-commit-hook-impl\n", "")
+    return _undo(text, r"\|pre-commit-hook-impl\|", "|")
+
+def _git(cwd: pathlib.Path, *args: str, env=None, check=True):
     r = subprocess.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True,
@@ -72,15 +139,16 @@ def _git(cwd: pathlib.Path, *args: str, env=None) -> str:
         env=env,
         timeout=60,
     )
-    if r.returncode:
+    if check and r.returncode:
         raise AssertionError(f"git {args}: {r.stdout}{r.stderr}")
-    return r.stdout
+    return r
 
 
 class _Scenario(unittest.TestCase):
-    """A main checkout plus one worktree, both set up; subclasses vary std."""
+    """A main checkout, a worktree and a bare remote, against ``std()``."""
 
-    std_text = STD.read_text(encoding="utf-8")
+    def std(self) -> str:
+        return FIXED
 
     def setUp(self) -> None:
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -88,6 +156,10 @@ class _Scenario(unittest.TestCase):
         self.main = self.tmp / "main"
         self.wt = self.tmp / "wt"
         self.log = self.tmp / "ran.log"
+        stub = self.tmp / "stub" / "pre_commit"
+        stub.mkdir(parents=True)
+        (stub / "__init__.py").write_text("")
+        (stub / "clientlib.py").write_text(STUB)
         self.env = {
             k: v
             for k, v in os.environ.items()
@@ -95,22 +167,29 @@ class _Scenario(unittest.TestCase):
         }
         self.env.update(
             RAN_LOG=str(self.log),
+            STUB_DIR=str(stub.parent),
             GIT_AUTHOR_NAME="t",
             GIT_AUTHOR_EMAIL="t@example.invalid",
             GIT_COMMITTER_NAME="t",
             GIT_COMMITTER_EMAIL="t@example.invalid",
         )
+        remote = self.tmp / "remote.git"
+        _git(self.tmp, "init", "-q", "--bare", str(remote), env=self.env)
         self.main.mkdir()
         _git(self.main, "init", "-q", "-b", "main", env=self.env)
-        (self.main / "standard.mk").write_text(self.std_text, "utf-8")
+        (self.main / "standard.mk").write_text(self.std(), "utf-8")
         (self.main / "Makefile").write_text(MAKEFILE, "utf-8")
-        (self.main / ".pre-commit-config.yaml").write_text("repos: []\n")
-        fake = self.main / "fake-pc"
+        (self.main / ".pre-commit-config.yaml").write_text(
+            json.dumps(CONFIG) + "\n"
+        )
+        fake = self.main / "bin" / "pre-commit"
+        fake.parent.mkdir()
         fake.write_text(FAKE, "utf-8")
         fake.chmod(0o755)
         _git(self.main, "add", "-A", env=self.env)
         _git(self.main, "commit", "-q", "--no-verify", "-m", "seed",
              env=self.env)
+        _git(self.main, "remote", "add", "origin", str(remote), env=self.env)
         _git(self.main, "worktree", "add", "-q", str(self.wt), "-b", "b",
              env=self.env)
 
@@ -122,70 +201,136 @@ class _Scenario(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def hook_bytes(self) -> bytes:
-        h = _git(self.main, "rev-parse", "--git-path", "hooks/pre-commit",
-                 env=self.env).strip()
-        return (self.main / h).read_bytes() if not os.path.isabs(h) else (
-            pathlib.Path(h).read_bytes()
-        )
+    def hooks(self) -> dict[str, bytes]:
+        """The shared hooks directory's contents, by file name."""
+        d = _git(self.main, "rev-parse", "--git-path", "hooks",
+                 env=self.env).stdout.strip()
+        d = pathlib.Path(d) if os.path.isabs(d) else self.main / d
+        return {f.name: f.read_bytes() for f in d.iterdir()
+                if not f.name.endswith(".sample")}
 
-    def commit_in(self, where: pathlib.Path) -> str:
-        """Commit a change in ``where``; return the checkout the hook ran."""
+    def ran(self, *git_args: str, where: pathlib.Path):
+        """Run git in ``where``; return (rc, stderr, [(checkout, type)])."""
         self.log.write_text("")
-        f = where / "change.txt"
-        f.write_text(f.read_text() + "x" if f.exists() else "x")
-        _git(where, "add", "change.txt", env=self.env)
-        _git(where, "commit", "-q", "-m", "c", env=self.env)
-        ran = self.log.read_text().split()
-        self.assertEqual(len(ran), 1, f"hook ran {ran!r} for one commit")
-        return ran[0]
+        r = _git(where, *git_args, env=self.env, check=False)
+        rows = [tuple(l.split(" ", 1)) for l in self.log.read_text()
+                .splitlines() if l]
+        return r.returncode, r.stderr, rows
 
-    def invariant_holds(self) -> list[str]:
-        """Each way the invariant can break here, as a message."""
+    def commit(self, where: pathlib.Path):
+        f = where / "change.txt"
+        f.write_text((f.read_text() if f.exists() else "") + "x")
+        _git(where, "add", "change.txt", env=self.env)
+        return self.ran("commit", "-q", "-m", "c", where=where)
+
+    def shared_invariant(self) -> list[str]:
+        """Each way `setup in B changes A` shows here, as a message."""
         broken = []
+        main, wt = str(self.main.resolve()), str(self.wt.resolve())
         self.setup_in(self.main)
-        before = self.hook_bytes()
+        before = self.hooks()
         self.setup_in(self.wt)
-        if self.hook_bytes() != before:
-            broken.append("setup in the worktree rewrote the shared hook")
-        if self.commit_in(self.main) != str(self.main.resolve()):
-            broken.append("a main-checkout commit ran another pre-commit")
-        if self.commit_in(self.wt) != str(self.wt.resolve()):
-            broken.append("a worktree commit ran another pre-commit")
+        if self.hooks() != before:
+            broken.append("setup in the worktree rewrote the shared hooks")
+        rc, err, rows = self.commit(self.main)
+        if rc or rows != [(main, "pre-commit")]:
+            broken.append(f"a main-checkout commit ran {rows} ({err.strip()})")
+        rc, err, rows = self.commit(self.wt)
+        if rc or rows != [(wt, "pre-commit")]:
+            broken.append(f"a worktree commit ran {rows} ({err.strip()})")
+        rc, err, rows = self.ran("push", "-q", "origin", "HEAD",
+                                 where=self.main)
+        if rc or rows != [(main, "pre-push")]:
+            broken.append(f"a main-checkout push ran {rows} ({err.strip()})")
         _git(self.main, "worktree", "remove", "--force", str(self.wt),
              env=self.env)
-        try:
-            if self.commit_in(self.main) != str(self.main.resolve()):
-                broken.append("after removing the worktree, main ran another")
-        except AssertionError as e:
-            broken.append(f"after removing the worktree, main failed: {e}")
+        rc, err, rows = self.commit(self.main)
+        if rc or rows != [(main, "pre-commit")]:
+            broken.append(
+                f"after removing the worktree, main ran {rows} "
+                f"({err.strip()})"
+            )
+        return broken
+
+    def older_branch(self) -> list[str]:
+        """A worktree whose branch predates the target: fallback, or a cause."""
+        broken = []
+        wt = str(self.wt.resolve())
+        self.setup_in(self.main)
+        (self.wt / "standard.mk").write_text(predates(), "utf-8")
+        _git(self.wt, "commit", "-q", "--no-verify", "-am", "older",
+             env=self.env)
+        venv = self.wt / ".venv" / "bin"
+        venv.mkdir(parents=True)
+        shutil.copy(self.wt / "bin" / "pre-commit", venv / "pre-commit")
+        rc, err, rows = self.commit(self.wt)
+        if rc or rows != [(str(self.wt.resolve() / ".venv"), "pre-commit")]:
+            broken.append(
+                f"an older branch did not fall back to its venv: {rows} "
+                f"({err.strip()})"
+            )
+        shutil.rmtree(self.wt / ".venv")
+        rc, err, rows = self.commit(self.wt)
+        if rc == 0 or rows:
+            broken.append(f"with no venv either, the commit went through {rows}")
+        if "no pre-commit-hook-impl target and no .venv/bin/pre-commit" not in err:
+            broken.append(f"with neither, the cause is not named: {err!r}")
+        del wt
         return broken
 
 
 class SetupSharesOneHook(_Scenario):
-    """The fixed ``setup``: the invariant holds."""
+    """The fix: setup in one worktree changes nothing for another."""
 
-    def test_setup_in_a_worktree_changes_nothing_for_another(self) -> None:
-        self.assertEqual(self.invariant_holds(), [])
+    def test_every_declared_hook_is_shared_and_runs_its_own_checkout(self):
+        self.assertEqual(self.shared_invariant(), [])
+
+    def test_both_declared_types_are_installed(self):
+        self.setup_in(self.main)
+        self.assertLessEqual({"pre-commit", "pre-push"}, set(self.hooks()))
+
+    def test_an_older_branch_falls_back_or_names_the_cause(self):
+        self.assertEqual(self.older_branch(), [])
 
 
-class SabotagedSetup(_Scenario):
-    """The old ``setup`` (``$(PRE_COMMIT) install``) must break it."""
+class SabotagedOldSetup(_Scenario):
+    """`$(PRE_COMMIT) install` must break the shared invariant."""
 
-    std_text = re.sub(
-        r"(?m)^setup: (## [^\n]*)\n(?:\t[^\n]*\n)+",
-        "setup: \\1\n\t$(SYNC_CMD)\n\t$(PRE_COMMIT) install\n",
-        STD.read_text(encoding="utf-8"),
-        count=1,
-    )
+    def std(self) -> str:
+        return old_setup()
 
-    def test_the_old_setup_is_caught(self) -> None:
-        self.assertIn("\t$(PRE_COMMIT) install\n", self.std_text)
-        broken = self.invariant_holds()
-        self.assertIn(
-            "setup in the worktree rewrote the shared hook", broken
+    def test_the_old_setup_is_caught(self):
+        broken = self.shared_invariant()
+        self.assertIn("setup in the worktree rewrote the shared hooks", broken)
+        self.assertTrue(any("main-checkout push" in b for b in broken), broken)
+
+
+class SabotagedOnlyPreCommit(_Scenario):
+    """Ignoring the config's types must lose the pre-push gate."""
+
+    def std(self) -> str:
+        return only_pre_commit()
+
+    def test_a_pre_push_gate_is_caught_missing(self):
+        broken = self.shared_invariant()
+        self.assertTrue(
+            any(b.startswith("a main-checkout push ran []") for b in broken),
+            broken,
         )
-        self.assertIn("a main-checkout commit ran another pre-commit", broken)
+
+
+class SabotagedNoFallback(_Scenario):
+    """A hook without the venv fallback must fail an older branch."""
+
+    def std(self) -> str:
+        return no_fallback()
+
+    def test_an_older_branch_is_caught_failing(self):
+        broken = self.older_branch()
+        self.assertTrue(
+            any(b.startswith("an older branch did not fall back") for b in broken),
+            broken,
+        )
 
 
 if __name__ == "__main__":

@@ -433,8 +433,11 @@ export _STD_GIT_HOOK
 # shebang (`#!/abs/python`, `#!/usr/bin/env python3`), split into words as
 # the kernel and env split it. When the path is too long for a shebang or
 # holds a space, the script starts `#!/bin/sh` and its second line is
-# `'''exec' <python> "$0" "$@"`, with <python> single-quoted (uv), bare or
-# double-quoted (pip's distlib). That path is one word, never split. The
+# `'''exec' <python> "$0" "$@"`, with <python> single-quoted (uv),
+# double-quoted (pip) or bare (pip at a long path; distlib's ScriptMaker
+# given a raw path, even one with a space). <python> is what is left once
+# the fixed ` "$0" "$@"` and any one pair of quotes are taken off, so it is
+# one word, never split, and a space in it never cuts it. The
 # interpreter must import pre_commit before it is handed the loader, so a
 # shim (`#!/usr/bin/env bash`) or another Python fails, naming the fix,
 # rather than running Python as shell. The fallback says it was taken, and
@@ -463,11 +466,11 @@ pc=$$(command -v pre-commit) || fail "and no pre-commit is on PATH"
 { IFS= read -r l1; IFS= read -r l2; } < "$$pc" || :
 case "$$l2" in
 "'''exec' "*)
-    rest=$${l2#"'''exec' "}
-    case "$$rest" in
-    "'"*) py=$${rest#"'"}; py=$${py%%"'"*} ;;
-    '"'*) py=$${rest#'"'}; py=$${py%%'"'*} ;;
-    *) py=$${rest%% *} ;;
+    py=$${l2#"'''exec' "}
+    py=$${py%' "$$0" "$$@"'}
+    case "$$py" in
+    "'"*"'") py=$${py#"'"}; py=$${py%"'"} ;;
+    '"'*'"') py=$${py#'"'}; py=$${py%'"'} ;;
     esac
     set -- "$$py" ;;
 *)
@@ -480,6 +483,9 @@ esac
 echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why); reading the hook types with $$* (the interpreter of $$pc)" >&2
 exec "$$@" -c '$(_STD_HOOK_LOADER)'
 endef
+# Exported like the hook text, so every recipe's environment carries it: an
+# adopter whose DEV_RUN calls $(shell ...) runs that call once more per
+# recipe, and no one else pays anything.
 export _STD_HOOK_TYPES_SH
 _STD_HOOK_TYPES = sh -c "$$_STD_HOOK_TYPES_SH"
 

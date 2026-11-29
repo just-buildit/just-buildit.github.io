@@ -219,6 +219,24 @@ class _Repo(unittest.TestCase):
              "--no-index", "--disable-pip-version-check", str(whl)])
         return self.on_path(venv)
 
+    def scriptmaker_tool(self, venv: pathlib.Path) -> str:
+        """pip's install, then the entry rewritten by distlib's ScriptMaker
+        given the raw interpreter path, as a caller other than pip gives
+        it: a path with a space is then left bare."""
+        self.pip_tool(venv)
+        (self.toolbin / "pre-commit").unlink()
+        py = venv / "bin" / "python"
+        _ok([str(py), "-c", (
+            "import sys\n"
+            "from pip._vendor.distlib.scripts import ScriptMaker\n"
+            "m = ScriptMaker(None, sys.argv[1])\n"
+            "m.executable = sys.argv[2]\n"
+            "m.variants = {''}\n"
+            "m.clobber = True\n"
+            "m.make('pre-commit = pre_commit.main:main')\n"
+        ), str(venv / "bin"), str(py)])
+        return self.on_path(venv)
+
     def on_path(self, venv: pathlib.Path) -> str:
         entry = venv / "bin" / "pre-commit"
         (self.toolbin / "pre-commit").symlink_to(entry)
@@ -292,6 +310,11 @@ class SetupFindsThePathTool(_Repo):
     def test_pip_at_a_path_with_a_space_double_quotes_it(self):
         text = self.pip_tool(self.tmp / "a tool" / "venv")
         self.assertIn("\n'''exec' \"/", text)
+        self.assert_neutral_hooks(self.setup_())
+
+    def test_scriptmaker_leaves_a_path_with_a_space_bare(self):
+        text = self.scriptmaker_tool(self.tmp / "sp ace" / "venv")
+        self.assertRegex(text, r"\n'''exec' /\S+ \S+ \"\$0\" \"\$@\"\n")
         self.assert_neutral_hooks(self.setup_())
 
     def test_a_project_interpreter_that_imports_it_comes_first(self):

@@ -413,7 +413,6 @@ fi
 echo "$$type: no pre-commit-hook-impl target and no .venv/bin/pre-commit in $$top; run \`make setup\` there" >&2
 exit 1
 endef
-export _STD_GIT_HOOK
 
 # The interpreter PRE_COMMIT runs in, for reading the config through
 # pre-commit's own loader. A repo whose PRE_COMMIT is not DEV_RUN-based sets
@@ -483,11 +482,17 @@ esac
 echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why); reading the hook types with $$* (the interpreter of $$pc)" >&2
 exec "$$@" -c '$(_STD_HOOK_LOADER)'
 endef
-# Exported like the hook text, so every recipe's environment carries it: an
-# adopter whose DEV_RUN calls $(shell ...) runs that call once more per
-# recipe, and no one else pays anything.
-export _STD_HOOK_TYPES_SH
 _STD_HOOK_TYPES = sh -c "$$_STD_HOOK_TYPES_SH"
+
+# Both scripts reach `setup`'s recipe ONLY: a target-specific export. A
+# global `export` put the whole hook text (about 1.3 KB) and the types
+# script into every recipe's environment, and an adopter's environment
+# budget is real -- msys xargs refuses to start when the environment eats
+# its argument space (doppler's test_make_env_budget went red at 3815 of
+# 3500 bytes on the re-vendor). `:=` expands each once, here, as the
+# global export used to.
+setup: export _STD_GIT_HOOK := $(_STD_GIT_HOOK)
+setup: export _STD_HOOK_TYPES_SH := $(_STD_HOOK_TYPES_SH)
 
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)

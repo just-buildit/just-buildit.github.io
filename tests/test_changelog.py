@@ -556,6 +556,34 @@ class EscapeLines(unittest.TestCase):
         text = "- x\n  - y\n\n      a\\nb\n\n          c\\nd\n"
         self.assertEqual(_module().literal_escapes(text), [(4, "\\n")])
 
+    def test_a_line_break_character_in_a_fence_shifts_nothing(self) -> None:
+        # splitlines read each of these as a line of its own: the lookup
+        # below then ran off the end, or named the wrong line.
+        for sep in ("\u2028", "\x0c", "\r"):
+            with self.subTest(sep=repr(sep)):
+                text = (
+                    "- a\n\n  ```\n  x" + sep + "y\n  ```\n"
+                    "- new \\n\n- old \\n"
+                )
+                m = _module()
+                self.assertEqual(
+                    m.literal_escapes(text), [(6, "\\n"), (7, "\\n")]
+                )
+                self.assertEqual(
+                    m.escape_lines(text), ["- new \\n", "- old \\n"]
+                )
+
+    def test_a_tab_after_the_marker_opens_an_item(self) -> None:
+        # Each is a paragraph inside its item in CommonMark, so prose.
+        # The tab reaches column 4, so six spaces is not yet code there.
+        for text in (
+            "-\tx\n\n    a\\nb\n",
+            "1.\tx\n\n     a\\nb\n",
+            "-\tx\n\n      a\\nb\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_module().literal_escapes(text), [(3, "\\n")])
+
     def test_a_paragraph_after_a_list_closes_it(self) -> None:
         text = "- x\n  - y\n\nAfter.\n\n    a\\nb\n"
         self.assertEqual(_module().literal_escapes(text), [])

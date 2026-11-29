@@ -425,6 +425,93 @@ class CodeSpans(Base):
         self.ok(self.check())
 
 
+ESCAPED = "- **Fixed a thing.** First line.\\n  Second line.\\n"
+ESC = "a literal `\\n` outside a code span"
+
+
+class LiteralEscapes(Base):
+    """An entry written through an escaped string ships its `\\n` verbatim
+    (just-makeit gh-2963)."""
+
+    def fragment(self, text: str) -> None:
+        self.r.write("src/a.py", "x = 2\n")
+        self.r.write("changelog.d/fixed/x.md", text)
+        self.r.commit()
+
+    def test_an_escaped_line_break_in_a_fragment_fails(self) -> None:
+        self.fragment(ESCAPED)
+        self.bad(self.check(), ESC, "changelog.d/fixed/x.md line 1")
+
+    def test_a_tab_and_a_return_fail_too(self) -> None:
+        self.fragment("- **x.** a\\tb\\rc\n")
+        self.bad(self.check(), "`\\t`", "`\\r`")
+
+    def test_the_message_names_the_code_span_remedy(self) -> None:
+        # A Windows path or a regex in prose trips it; the remedy says how.
+        self.fragment("- **x.** Reads C:\\new by default.\n")
+        self.bad(self.check(), "Windows path", "put it in a code span")
+
+    def test_real_line_breaks_pass(self) -> None:
+        self.fragment(ESCAPED.replace("\\n", "\n"))
+        self.ok(self.check())
+
+    def test_an_escape_in_a_code_span_passes(self) -> None:
+        self.fragment("- **x.** Reads `C:\\new` and ``a\\tb``, `\\n`.\n")
+        self.ok(self.check())
+
+    def test_an_escape_in_a_fenced_block_passes(self) -> None:
+        self.fragment("- **x.** It prints:\n\n    ```\n    a\\nb\n    ```\n")
+        self.ok(self.check())
+
+    def test_an_escaped_backslash_passes(self) -> None:
+        # `\\n` is the author escaping the backslash; it renders as `\n`.
+        self.fragment("- **x.** The two characters \\\\n, on purpose.\n")
+        self.ok(self.check())
+
+    def test_assemble_refuses_and_writes_nothing(self) -> None:
+        self.r.write("changelog.d/fixed/x.md", ESCAPED)
+        before = self.r.read("CHANGELOG.md")
+        self.bad(self.r.run("assemble"), "refusing", ESC)
+        self.assertEqual(self.r.read("CHANGELOG.md"), before)
+
+    def test_rewording_unreleased_into_an_escape_fails(self) -> None:
+        base = BASE_CHANGELOG.replace(
+            "## [Unreleased]\n", "## [Unreleased]\n\n- **Run it.** Then.\n"
+        )
+        self.r.git("checkout", "-q", "main")
+        self.r.write("CHANGELOG.md", base)
+        self.r.commit()
+        self.r.git("checkout", "-q", "-B", "feature")
+        self.r.write("CHANGELOG.md", base.replace("Then.", "Then.\\nAgain."))
+        self.r.commit()
+        self.bad(self.check(), ESC, "[Unreleased]")
+
+    def test_an_escape_already_in_unreleased_at_the_base_passes(self) -> None:
+        # Ratcheted: an adopter re-vendoring does not go red on what it had.
+        base = BASE_CHANGELOG.replace(
+            "## [Unreleased]\n", "## [Unreleased]\n\n- **Run.** a\\nb\n"
+        )
+        self.r.git("checkout", "-q", "main")
+        self.r.write("CHANGELOG.md", base)
+        self.r.commit()
+        self.r.git("checkout", "-q", "-B", "feature")
+        self.r.write("README.md", "docs\n")
+        self.r.commit()
+        self.ok(self.check())
+
+    def test_an_escape_in_a_released_section_is_not_checked(self) -> None:
+        self.r.git("checkout", "-q", "main")
+        self.r.write(
+            "CHANGELOG.md",
+            BASE_CHANGELOG.replace("It shipped.", "It\\nshipped."),
+        )
+        self.r.commit()
+        self.r.git("checkout", "-q", "-B", "feature")
+        self.r.write("README.md", "docs\n")
+        self.r.commit()
+        self.ok(self.check())
+
+
 class SpanPairing(unittest.TestCase):
     """CommonMark pairing, so a run BETWEEN spans is not read as inside one."""
 

@@ -375,7 +375,17 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 # A checkout on a branch whose standard.mk predates pre-commit-hook-impl has
 # no such target (`make -q` exits 2): the hook runs that checkout's own
 # .venv/bin/pre-commit instead, and with neither it fails, naming the cause
-# and the fix. It never lets a commit through unchecked.
+# and the fix. It never lets a commit through unchecked. `make -q` also
+# exits 2 for any other make error (a Makefile that does not parse), and
+# then the venv fallback runs too: still checked, by the same pre-commit.
+#
+# Git's hook arguments (pre-push's remote name and URL, which may hold a
+# space or a `$`) reach hook-impl exactly. The hook passes them, its
+# directory and its type through the ENVIRONMENT, each argument
+# single-quoted (a `'` as '\'') so the recipe's /bin/sh can `eval` them
+# back into "$$@" -- bash's printf %q may write $'...', which dash cannot
+# read -- and make never expands or splits the values. stdin (pre-push's
+# ref lines) is inherited through the exec.
 define _STD_GIT_HOOK
 #!/usr/bin/env bash
 # Installed by `make setup` (standard.mk) for every hook type the config
@@ -387,8 +397,12 @@ top="$$(git rev-parse --show-toplevel)" || exit 1
 cd "$$top" || exit 1
 make -s --no-print-directory -q pre-commit-hook-impl >/dev/null 2>&1
 if [ $$? -ne 2 ]; then
-    exec make -s --no-print-directory pre-commit-hook-impl \
-        STD_HOOK_DIR="$$here" STD_HOOK_TYPE="$$type" STD_HOOK_ARGS="$$*"
+    args=
+    for a in "$$@"; do
+        args="$$args '$$(printf '%s' "$$a" | sed "s/'/'\\\\''/g")'"
+    done
+    STD_HOOK_DIR="$$here" STD_HOOK_TYPE="$$type" STD_HOOK_ARGS="$$args" \
+        exec make -s --no-print-directory pre-commit-hook-impl
 fi
 if [ -x "$$top/.venv/bin/pre-commit" ]; then
     exec "$$top/.venv/bin/pre-commit" hook-impl \
@@ -422,9 +436,10 @@ setup: ## One-time per clone: sync dependencies + install the git hook
 # What the hooks run, in the checkout they run in: that checkout's
 # PRE_COMMIT, the one place a repo says how pre-commit runs.
 pre-commit-hook-impl: ## (run by the git hooks) this checkout's pre-commit
-	@$(PRE_COMMIT) hook-impl --config=.pre-commit-config.yaml \
-	    --hook-type="$(or $(STD_HOOK_TYPE),pre-commit)" \
-	    --hook-dir "$(STD_HOOK_DIR)" -- $(STD_HOOK_ARGS)
+	@eval "set -- $$STD_HOOK_ARGS"; \
+	 $(PRE_COMMIT) hook-impl --config=.pre-commit-config.yaml \
+	    --hook-type="$${STD_HOOK_TYPE:-pre-commit}" \
+	    --hook-dir "$$STD_HOOK_DIR" -- "$$@"
 
 clean: ## Remove build artifacts
 	$(if $(CLEAN_PATHS),rm -rf $(CLEAN_PATHS))

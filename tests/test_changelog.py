@@ -474,6 +474,32 @@ class LiteralEscapes(Base):
         self.bad(self.r.run("assemble"), "refusing", ESC)
         self.assertEqual(self.r.read("CHANGELOG.md"), before)
 
+    def test_an_escape_in_an_indented_code_block_passes(self) -> None:
+        # Six columns: four past the content of the `- ` item.
+        self.fragment("- **x.** It prints:\n\n        a\\nb\n")
+        self.ok(self.check())
+
+    def test_a_continuation_line_is_still_prose(self) -> None:
+        # Four columns into a `- ` item is its paragraph, not code.
+        self.fragment("- **x.** First.\n\n    Then a\\nb.\n")
+        self.bad(self.check(), ESC, "line 3")
+
+    def test_the_message_names_latex(self) -> None:
+        self.fragment("- **x.** The angle $\\theta$, in \\nu.\n")
+        self.bad(self.check(), "LaTeX", "put it in a code span")
+
+    def test_assemble_refuses_an_escape_already_in_unreleased(self) -> None:
+        # `check`'s ratchet let it stand; the release must not ship it.
+        base = BASE_CHANGELOG.replace(
+            "## [Unreleased]\n", "## [Unreleased]\n\n- **Run.** a\\nb\n"
+        )
+        self.r.write("CHANGELOG.md", base)
+        self.r.write("changelog.d/fixed/x.md", "- **Clean.** Fine.\n")
+        out = self.r.run("assemble", "--version", "1.0.1")
+        self.bad(out, "refusing", "[Unreleased]", ESC)
+        self.assertEqual(self.r.read("CHANGELOG.md"), base)
+        self.assertTrue((self.r.root / "changelog.d/fixed/x.md").exists())
+
     def test_rewording_unreleased_into_an_escape_fails(self) -> None:
         base = BASE_CHANGELOG.replace(
             "## [Unreleased]\n", "## [Unreleased]\n\n- **Run it.** Then.\n"
@@ -510,6 +536,29 @@ class LiteralEscapes(Base):
         self.r.write("README.md", "docs\n")
         self.r.commit()
         self.ok(self.check())
+
+
+class EscapeLines(unittest.TestCase):
+    """The ratchet compares lines, counted by "\\n" alone (#258 review)."""
+
+    def test_a_lone_carriage_return_does_not_shift_the_line(self) -> None:
+        got = _module().escape_lines("a\rb\n- c\\nd")
+        self.assertEqual(got, ["- c\\nd"])
+
+    def test_a_form_feed_does_not_shift_the_line(self) -> None:
+        got = _module().escape_lines("a\x0cb\n- c\\nd")
+        self.assertEqual(got, ["- c\\nd"])
+
+    def test_top_level_indented_code_is_code(self) -> None:
+        self.assertEqual(_module().literal_escapes("    a\\nb\n"), [])
+
+    def test_a_nested_items_code_starts_past_its_content(self) -> None:
+        text = "- x\n  - y\n\n      a\\nb\n\n          c\\nd\n"
+        self.assertEqual(_module().literal_escapes(text), [(4, "\\n")])
+
+    def test_a_paragraph_after_a_list_closes_it(self) -> None:
+        text = "- x\n  - y\n\nAfter.\n\n    a\\nb\n"
+        self.assertEqual(_module().literal_escapes(text), [])
 
 
 class SpanPairing(unittest.TestCase):

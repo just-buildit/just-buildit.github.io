@@ -423,26 +423,65 @@ export _STD_GIT_HOOK
 # pre-commit on PATH runs in (#262). A repo with no Python project is the
 # plain case: DEV_RUN's `python` is a bare interpreter, while its
 # `pre-commit` resolves off PATH to a uv or pipx tool, which is a venv. That
-# entry script names its interpreter on its first line, or, when the path is
-# too long for a shebang, under `#!/bin/sh` as the first quoted word of a
-# second line that starts `'''exec'`. Anything else fails, naming the fix.
-# Nothing is guessed: the loader that reads the config is pre-commit's own.
+# fallback is taken only when PRE_COMMIT is that PATH tool (`pre-commit`, or
+# `$(DEV_RUN) pre-commit` as the default spells it): any other PRE_COMMIT
+# (`uvx pre-commit`, a pinned path) is a different pre-commit from the one
+# on PATH, and reading the config through the wrong one can fail its
+# `minimum_pre_commit_version`, so setup fails, naming PRE_COMMIT_PYTHON.
+#
+# The interpreter is read off the entry script the installer wrote: a
+# shebang (`#!/abs/python`, `#!/usr/bin/env python3`), split into words as
+# the kernel and env split it. When the path is too long for a shebang or
+# holds a space, the script starts `#!/bin/sh` and its second line is
+# `'''exec' <python> "$0" "$@"`, with <python> single-quoted (uv), bare or
+# double-quoted (pip's distlib). That path is one word, never split. The
+# interpreter must import pre_commit before it is handed the loader, so a
+# shim (`#!/usr/bin/env bash`) or another Python fails, naming the fix,
+# rather than running Python as shell. The fallback says it was taken, and
+# why, on one line. The loader that reads the config is pre-commit's own;
+# nothing here parses YAML.
 PRE_COMMIT_PYTHON ?= $(DEV_RUN) python
 _STD_HOOK_LOADER = from pre_commit.clientlib import load_config; \
     print(" ".join(load_config(".pre-commit-config.yaml").get( \
     "default_install_hook_types") or ["pre-commit"]))
-_STD_TOOL_PYTHON = pc=$$(command -v pre-commit) || { echo "setup: \
-    $(PRE_COMMIT_PYTHON) cannot import pre_commit and no pre-commit is on \
-    PATH; set PRE_COMMIT_PYTHON" >&2; exit 1; }; \
-    py=$$(sed -n '1s/^\#! *//p' "$$pc"); \
-    case "$$py" in */sh|*/sh\ *) l2=$$(sed -n 2p "$$pc"); py=; \
-      case "$$l2" in "'''exec' "*) py=$$(echo "$$l2" | cut -d'"' -f2);; \
-      esac;; esac; \
-    [ -n "$$py" ] || { echo "setup: cannot read the interpreter of $$pc; \
-    set PRE_COMMIT_PYTHON" >&2; exit 1; }; echo "$$py"
-_STD_HOOK_TYPES = if $(PRE_COMMIT_PYTHON) -c 'import pre_commit' \
-    >/dev/null 2>&1; then $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'; \
-    else py=$$($(_STD_TOOL_PYTHON)) && $$py -c '$(_STD_HOOK_LOADER)'; fi
+_std_same = $(and $(findstring $(strip $1),$(strip $2)),$(findstring \
+    $(strip $2),$(strip $1)))
+_STD_PC_ON_PATH = $(or $(call _std_same,$(PRE_COMMIT),pre-commit),$(call \
+    _std_same,$(PRE_COMMIT),$(DEV_RUN) pre-commit))
+define _STD_HOOK_TYPES_SH
+if err=$$($(PRE_COMMIT_PYTHON) -c 'import pre_commit' 2>&1); then
+    $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'
+    exit
+fi
+why=$$(printf '%s\n' "$$err" | tail -n 1)
+fail() {
+    echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why), $$*; set PRE_COMMIT_PYTHON to a Python that does" >&2
+    exit 1
+}
+[ -n "$(_STD_PC_ON_PATH)" ] || fail "and PRE_COMMIT ($(PRE_COMMIT)) is not the pre-commit on PATH, the one whose interpreter setup can read"
+pc=$$(command -v pre-commit) || fail "and no pre-commit is on PATH"
+{ IFS= read -r l1; IFS= read -r l2; } < "$$pc" || :
+case "$$l2" in
+"'''exec' "*)
+    rest=$${l2#"'''exec' "}
+    case "$$rest" in
+    "'"*) py=$${rest#"'"}; py=$${py%%"'"*} ;;
+    '"'*) py=$${rest#'"'}; py=$${py%%'"'*} ;;
+    *) py=$${rest%% *} ;;
+    esac
+    set -- "$$py" ;;
+*)
+    case "$$l1" in
+    "#!"*) set -- $${l1#"#!"} ;;
+    *) fail "and $$pc names no interpreter" ;;
+    esac ;;
+esac
+"$$@" -c 'import pre_commit' >/dev/null 2>&1 || fail "and neither can $$* (the interpreter of $$pc)"
+echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why); reading the hook types with $$* (the interpreter of $$pc)" >&2
+exec "$$@" -c '$(_STD_HOOK_LOADER)'
+endef
+export _STD_HOOK_TYPES_SH
+_STD_HOOK_TYPES = sh -c "$$_STD_HOOK_TYPES_SH"
 
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)

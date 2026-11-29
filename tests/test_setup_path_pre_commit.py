@@ -8,25 +8,34 @@ a bare interpreter without ``pre_commit``, while ``PRE_COMMIT``
 failed before writing any hook:
 ``ModuleNotFoundError: No module named 'pre_commit'``.
 
-Now, when ``PRE_COMMIT_PYTHON`` cannot import ``pre_commit``, the loader runs
-in the interpreter of the pre-commit on PATH, read off its entry script:
-the shebang, or under ``#!/bin/sh`` the ``'''exec' "<python>"`` line a path
-too long for a shebang is written as. Anything else fails, naming the fix.
+Now, when ``PRE_COMMIT_PYTHON`` cannot import ``pre_commit`` and
+``PRE_COMMIT`` is that PATH tool, the loader runs in the interpreter of the
+pre-commit on PATH, read off the entry script its installer wrote.
 
-The fixture is that repo: no ``pyproject.toml``; ``DEV_RUN`` stands in for
-``uv run --group dev`` with no project (its ``python`` is a bare, site-less
-``python3``; anything else runs off PATH); and pre-commit is only on PATH,
-an entry script in a real venv (``python3 -m venv``) whose site-packages
-hold a ``pre_commit.clientlib`` that reads the config. The config is JSON,
-which is YAML, and declares ``pre-commit`` and ``pre-push``.
+The entry scripts here are the installers' own, never written by hand: a
+wheel (built below with the stdlib) carries a stub ``pre_commit`` and a
+``pre-commit`` console script, and uv (``uv pip install``) or pip, which
+writes scripts with distlib's ScriptMaker (in a ``uv venv --seed``),
+installs it. A short path gets a shebang. A long path, or one with a space,
+gets ``#!/bin/sh`` and an ``'''exec'`` line, whose interpreter uv
+single-quotes and pip leaves bare or double-quotes: each form is installed
+for real.
 
-``Sabotaged*`` runs the plain case against a standard.mk with the old
-default restored and requires it to FAIL. Stdlib only; needs git, bash,
-GNU make and ``python3 -m venv``.
+The fixture repo has no ``pyproject.toml``; ``DEV_RUN`` stands in for
+``uv run --group dev`` with no project (``python`` is a bare, site-less
+``python3``; anything else runs off PATH); and the PATH is every executable
+on this machine's PATH but ``pre-commit``, linked into one directory, then
+the fixture's own tool.
+
+``Sabotaged*`` runs the plain case against #257's default, which must fail.
+Stdlib only; needs git, bash, GNU make and uv (CI installs the pinned one).
+A missing uv fails, naming it, and never skips.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -36,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIXED = (ROOT / "standard.mk").read_text(encoding="utf-8")
@@ -46,6 +56,7 @@ STUB = (
     "    with open(path) as f:\n"
     "        return json.load(f)\n"
 )
+REFUSE = "def load_config(path):\n    raise SystemExit('PATH tool asked')\n"
 
 #: `uv run --group dev` with no project: `python` is a bare interpreter
 #: (site-less, so no pre_commit whatever this machine has installed), and
@@ -71,11 +82,14 @@ CONFIG = {
     "repos": [],
 }
 
+#: Over the 127 bytes a shebang may hold, so installers write the exec line.
+LONG = ("d" * 60, "e" * 60)
+
 
 def old_default() -> str:
     """The hook types read in PRE_COMMIT_PYTHON only, as #257 shipped."""
     new, n = re.subn(
-        r"^_STD_HOOK_TYPES = .*?fi\n",
+        r"^define _STD_HOOK_TYPES_SH\n.*?^_STD_HOOK_TYPES = [^\n]*\n",
         "_STD_HOOK_TYPES = $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'\n",
         FIXED,
         count=1,
@@ -86,7 +100,56 @@ def old_default() -> str:
     return new
 
 
+def wheel(where: pathlib.Path, clientlib: str) -> pathlib.Path:
+    """A wheel holding a ``pre_commit`` package and a console script."""
+    files = {
+        "pre_commit/__init__.py": "",
+        "pre_commit/clientlib.py": clientlib,
+        "pre_commit/main.py": "def main():\n    return 0\n",
+        "pre_commit-0.0.1.dist-info/METADATA": (
+            "Metadata-Version: 2.1\nName: pre-commit\nVersion: 0.0.1\n"
+        ),
+        "pre_commit-0.0.1.dist-info/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+            "Tag: py3-none-any\n"
+        ),
+        "pre_commit-0.0.1.dist-info/entry_points.txt": (
+            "[console_scripts]\npre-commit = pre_commit.main:main\n"
+        ),
+    }
+    where.mkdir(parents=True, exist_ok=True)
+    whl = where / "pre_commit-0.0.1-py3-none-any.whl"
+    record = []
+    with zipfile.ZipFile(whl, "w") as z:
+        for name, text in files.items():
+            data = text.encode()
+            z.writestr(name, data)
+            digest = hashlib.sha256(data).digest()
+            b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+            record.append(f"{name},sha256={b64},{len(data)}")
+        rec = "pre_commit-0.0.1.dist-info/RECORD"
+        z.writestr(rec, "\n".join(record + [f"{rec},,"]) + "\n")
+    return whl
+
+
+def _ok(argv: "list[str]") -> None:
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+    if r.returncode:
+        raise AssertionError(f"{argv}: {r.stdout}{r.stderr}")
+
+
 class _Repo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Fail, never skip: unittest reports a skip as OK (#121).
+        cls.uv = shutil.which("uv")
+        if cls.uv is None:
+            raise RuntimeError(
+                "uv is not on PATH: these tests install pre-commit's entry "
+                "scripts with the real installers (uv, and pip in a seeded "
+                "uv venv). Install uv."
+            )
+
     def std(self) -> str:
         return FIXED
 
@@ -137,31 +200,36 @@ class _Repo(unittest.TestCase):
             timeout=120,
         )
 
-    def tool(self, where: pathlib.Path, stub: str = STUB) -> pathlib.Path:
-        """A pre-commit venv at *where*; returns its interpreter."""
-        subprocess.run(
-            [sys.executable, "-m", "venv", "--without-pip", str(where)],
-            check=True,
-            capture_output=True,
-        )
-        py = where / "bin" / "python"
-        site = subprocess.run(
-            [str(py), "-c", "import sysconfig; print(sysconfig.get_paths()"
-             "['purelib'])"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        pkg = pathlib.Path(site) / "pre_commit"
-        pkg.mkdir(parents=True)
-        (pkg / "__init__.py").write_text("")
-        (pkg / "clientlib.py").write_text(stub)
-        return py
+    # ── the tools, installed for real ────────────────────────────────────
+
+    def uv_tool(self, venv: pathlib.Path, clientlib: str = STUB) -> str:
+        """pre-commit installed by uv into *venv*; its entry, on PATH."""
+        whl = wheel(self.tmp / "whl-uv", clientlib)
+        _ok([self.uv, "venv", "-q", "--python", sys.executable, str(venv)])
+        _ok([self.uv, "pip", "install", "-q", "--offline", "--no-index",
+             "--python", str(venv / "bin" / "python"), str(whl)])
+        return self.on_path(venv)
+
+    def pip_tool(self, venv: pathlib.Path) -> str:
+        """pre-commit installed by pip (distlib's ScriptMaker)."""
+        whl = wheel(self.tmp / "whl-pip", STUB)
+        _ok([self.uv, "venv", "-q", "--seed", "--python", sys.executable,
+             str(venv)])
+        _ok([str(venv / "bin" / "python"), "-m", "pip", "install", "-q",
+             "--no-index", "--disable-pip-version-check", str(whl)])
+        return self.on_path(venv)
+
+    def on_path(self, venv: pathlib.Path) -> str:
+        entry = venv / "bin" / "pre-commit"
+        (self.toolbin / "pre-commit").symlink_to(entry)
+        return entry.read_text(encoding="utf-8")
 
     def entry(self, text: str) -> None:
         pc = self.toolbin / "pre-commit"
         pc.write_text(text, encoding="utf-8")
         pc.chmod(0o755)
+
+    # ── setup and what it wrote ───────────────────────────────────────────
 
     def setup_(self, *args: str):
         return self._run(["make", "-s", "setup", *args])
@@ -182,6 +250,13 @@ class _Repo(unittest.TestCase):
             self.assertIn("pre-commit-hook-impl", text, t)
             self.assertNotIn("INSTALL_PYTHON", text, t)
 
+    def assert_named_failure(self, r, *needles: str) -> None:
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("set PRE_COMMIT_PYTHON", r.stderr)
+        for n in needles:
+            self.assertIn(n, r.stderr)
+        self.assertEqual(self.hooks(), {}, "a failed setup wrote a hook")
+
 
 class SetupFindsThePathTool(_Repo):
     def test_the_bare_interpreter_cannot_import_pre_commit(self):
@@ -189,46 +264,74 @@ class SetupFindsThePathTool(_Repo):
         r = self._run(["bin/devrun", "python", "-c", "import pre_commit"])
         self.assertNotEqual(r.returncode, 0, "the fixture's python imports it")
 
-    def test_a_shebang_names_the_tool_interpreter(self):
-        py = self.tool(self.tmp / "tool")
-        self.entry(f"#!{py}\nraise SystemExit('not run by setup')\n")
+    def test_uv_with_a_shebang(self):
+        text = self.uv_tool(self.tmp / "tool")
+        self.assertTrue(text.startswith("#!/"), text[:80])
+        self.assertNotIn("'''exec'", text)
+        r = self.setup_()
+        self.assert_neutral_hooks(r)
+        # The fallback says it was taken, and why (the probe's last line).
+        self.assertIn("reading the hook types with", r.stderr)
+        self.assertIn("No module named 'pre_commit'", r.stderr)
+
+    def test_uv_at_a_long_path_single_quotes_the_exec_line(self):
+        text = self.uv_tool(self.tmp.joinpath(*LONG) / "tool")
+        self.assertIn("\n'''exec' '/", text)
         self.assert_neutral_hooks(self.setup_())
 
-    def test_a_long_path_written_as_an_exec_line(self):
-        # Past a shebang's length limit, uv and pip write a trampoline.
-        deep = self.tmp.joinpath(*["d" * 40] * 4) / "tool"
-        py = self.tool(deep)
-        self.assertGreater(len(str(py)), 127)
-        self.entry(
-            "#!/bin/sh\n"
-            f"'''exec' \"{py}\" \"$0\" \"$@\"\n"
-            "' '''\n"
-            "raise SystemExit('not run by setup')\n"
-        )
+    def test_uv_at_a_path_with_a_space(self):
+        text = self.uv_tool(self.tmp / "a tool" / "venv")
+        self.assertIn("\n'''exec' '/", text)
+        self.assert_neutral_hooks(self.setup_())
+
+    def test_pip_at_a_long_path_leaves_the_exec_line_bare(self):
+        text = self.pip_tool(self.tmp.joinpath(*LONG) / "tool")
+        self.assertRegex(text, r"\n'''exec' /\S+ \"\$0\"")
+        self.assert_neutral_hooks(self.setup_())
+
+    def test_pip_at_a_path_with_a_space_double_quotes_it(self):
+        text = self.pip_tool(self.tmp / "a tool" / "venv")
+        self.assertIn("\n'''exec' \"/", text)
         self.assert_neutral_hooks(self.setup_())
 
     def test_a_project_interpreter_that_imports_it_comes_first(self):
-        # The PATH tool is the fallback, never the first answer: here it
-        # would fail if it were asked.
-        proj = self.tool(self.tmp / "proj")
-        refuse = "def load_config(path):\n    raise SystemExit('PATH tool')\n"
-        bad = self.tool(self.tmp / "tool", refuse)
-        self.entry(f"#!{bad}\nraise SystemExit('not run by setup')\n")
-        self.assert_neutral_hooks(self.setup_(f"PRE_COMMIT_PYTHON={proj}"))
+        # The PATH tool is the fallback, never the first answer: here its
+        # loader would fail if it were asked.
+        proj = self.tmp / "proj"
+        self.uv_tool(proj)
+        (self.toolbin / "pre-commit").unlink()
+        self.uv_tool(self.tmp / "tool", REFUSE)
+        r = self.setup_(f"PRE_COMMIT_PYTHON={proj / 'bin' / 'python'}")
+        self.assert_neutral_hooks(r)
+        self.assertNotIn("reading the hook types with", r.stderr)
 
-    def test_an_unreadable_entry_fails_naming_the_fix(self):
-        self.entry("#!/bin/sh\necho a shell wrapper\n")
-        r = self.setup_()
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("PRE_COMMIT_PYTHON", r.stderr)
-        self.assertEqual(self.hooks(), {})
+    def test_a_shell_shim_is_not_handed_python(self):
+        # pyenv and asdf shims run under bash, not Python.
+        for shebang in ("#!/usr/bin/env bash", "#!/bin/bash",
+                        "#!/usr/bin/env sh"):
+            with self.subTest(shebang=shebang):
+                self.entry(f"{shebang}\nexec true\n")
+                r = self.setup_()
+                self.assert_named_failure(r, "neither can")
+                self.assertNotIn("syntax error", r.stderr)
+
+    def test_a_python_without_pre_commit_fails_naming_the_fix(self):
+        self.entry(f"#!{sys.executable} -I -S\nraise SystemExit(0)\n")
+        self.assert_named_failure(self.setup_(), "neither can")
+
+    def test_a_pre_commit_that_is_not_the_path_tool_fails(self):
+        # `uvx pre-commit` runs another pre-commit than the PATH one: its
+        # interpreter is not readable here, so setup must not guess.
+        self.uv_tool(self.tmp / "tool")
+        r = self.setup_("PRE_COMMIT=uvx pre-commit")
+        self.assert_named_failure(r, "is not the pre-commit on PATH")
+
+    def test_an_entry_naming_no_interpreter_fails(self):
+        self.entry("echo not a script\n")
+        self.assert_named_failure(self.setup_(), "names no interpreter")
 
     def test_no_pre_commit_anywhere_fails_naming_the_fix(self):
-        r = self.setup_()
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("no pre-commit is on PATH", r.stderr)
-        self.assertIn("PRE_COMMIT_PYTHON", r.stderr)
-        self.assertEqual(self.hooks(), {})
+        self.assert_named_failure(self.setup_(), "no pre-commit is on PATH")
 
 
 class SabotagedOldDefault(_Repo):
@@ -236,8 +339,7 @@ class SabotagedOldDefault(_Repo):
         return old_default()
 
     def test_the_plain_case_is_caught_failing(self):
-        py = self.tool(self.tmp / "tool")
-        self.entry(f"#!{py}\nraise SystemExit('not run by setup')\n")
+        self.uv_tool(self.tmp / "tool")
         r = self.setup_()
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("pre_commit", r.stderr)

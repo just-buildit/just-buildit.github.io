@@ -89,7 +89,7 @@ LONG = ("d" * 60, "e" * 60)
 def old_default() -> str:
     """The hook types read in PRE_COMMIT_PYTHON only, as #257 shipped."""
     new, n = re.subn(
-        r"^define _STD_HOOK_TYPES_SH\n.*?^_STD_HOOK_TYPES = [^\n]*\n",
+        r"^define _STD_HOOK_TYPES_SH_TEXT\n.*?^_STD_HOOK_TYPES = [^\n]*\n",
         "_STD_HOOK_TYPES = $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'\n",
         FIXED,
         count=1,

@@ -369,8 +369,9 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 #
 # One text serves every hook type: it reads its type from its own file name.
 # The types are the config's own `default_install_hook_types`, read through
-# pre-commit's loader in the interpreter it runs in (PRE_COMMIT_PYTHON), so
-# a repo whose pre-push is its gate keeps it, and the list exists once.
+# pre-commit's loader in the interpreter it runs in (PRE_COMMIT_PYTHON, or
+# the PATH tool's own, below), so a repo whose pre-push is its gate keeps
+# it, and the list exists once.
 #
 # A checkout on a branch whose standard.mk predates pre-commit-hook-impl has
 # no such target (`make -q` exits 2): the hook runs that checkout's own
@@ -417,10 +418,31 @@ export _STD_GIT_HOOK
 # The interpreter PRE_COMMIT runs in, for reading the config through
 # pre-commit's own loader. A repo whose PRE_COMMIT is not DEV_RUN-based sets
 # both.
+#
+# When it cannot import pre_commit, the interpreter is the one the
+# pre-commit on PATH runs in (#262). A repo with no Python project is the
+# plain case: DEV_RUN's `python` is a bare interpreter, while its
+# `pre-commit` resolves off PATH to a uv or pipx tool, which is a venv. That
+# entry script names its interpreter on its first line, or, when the path is
+# too long for a shebang, under `#!/bin/sh` as the first quoted word of a
+# second line that starts `'''exec'`. Anything else fails, naming the fix.
+# Nothing is guessed: the loader that reads the config is pre-commit's own.
 PRE_COMMIT_PYTHON ?= $(DEV_RUN) python
-_STD_HOOK_TYPES = $(PRE_COMMIT_PYTHON) -c 'from pre_commit.clientlib import \
-    load_config; print(" ".join(load_config(".pre-commit-config.yaml").get( \
-    "default_install_hook_types") or ["pre-commit"]))'
+_STD_HOOK_LOADER = from pre_commit.clientlib import load_config; \
+    print(" ".join(load_config(".pre-commit-config.yaml").get( \
+    "default_install_hook_types") or ["pre-commit"]))
+_STD_TOOL_PYTHON = pc=$$(command -v pre-commit) || { echo "setup: \
+    $(PRE_COMMIT_PYTHON) cannot import pre_commit and no pre-commit is on \
+    PATH; set PRE_COMMIT_PYTHON" >&2; exit 1; }; \
+    py=$$(sed -n '1s/^\#! *//p' "$$pc"); \
+    case "$$py" in */sh|*/sh\ *) l2=$$(sed -n 2p "$$pc"); py=; \
+      case "$$l2" in "'''exec' "*) py=$$(echo "$$l2" | cut -d'"' -f2);; \
+      esac;; esac; \
+    [ -n "$$py" ] || { echo "setup: cannot read the interpreter of $$pc; \
+    set PRE_COMMIT_PYTHON" >&2; exit 1; }; echo "$$py"
+_STD_HOOK_TYPES = if $(PRE_COMMIT_PYTHON) -c 'import pre_commit' \
+    >/dev/null 2>&1; then $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'; \
+    else py=$$($(_STD_TOOL_PYTHON)) && $$py -c '$(_STD_HOOK_LOADER)'; fi
 
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)

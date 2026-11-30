@@ -705,7 +705,9 @@ MATRIX = {
 }
 
 
-class Pick(unittest.TestCase):
+class _PickBase(unittest.TestCase):
+    """A trusted push, opted in, both tokens, one idle Mac."""
+
     def setUp(self) -> None:
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -742,6 +744,8 @@ class Pick(unittest.TestCase):
     def hosted(self) -> list:
         return ["ubuntu-latest", "macos-latest", "macos-latest"]
 
+
+class Pick(_PickBase):
     def test_one_idle_runner_takes_one_leg(self) -> None:
         legs, log = self.run_pick()
         self.assertEqual(legs, ["ubuntu-latest", MAC, "macos-latest"])
@@ -820,7 +824,9 @@ class Pick(unittest.TestCase):
         legs, log = self.run_pick()
         self.assertEqual(legs, self.hosted())
         self.assertIn(
-            "macOS ARM64: 1 job(s) already queued for 1 idle runner(s)", log
+            "macOS ARM64: 1 runner(s) online, 0 busy, 1 job(s) queued for "
+            "them; 0 hosted job(s) running or queued for 5 slot(s)",
+            log,
         )
         self.api.runners = [runner(), runner()]
         self.assertEqual(self.run_pick()[0][1:], [MAC, "macos-latest"])
@@ -908,7 +914,9 @@ class Pick(unittest.TestCase):
         self.assertEqual(legs, self.hosted())
         self.assertIn("runner API: HTTP 502", log[0])
 
-    def test_busy_offline_or_other_runners_do_not_count(self) -> None:
+    def test_offline_other_or_busy_runners_take_nothing_here(self) -> None:
+        # A busy runner beside an empty hosted queue: its leg would finish
+        # no sooner there, and a tie stays hosted.
         for r in (
             runner(busy=True),
             runner(status="offline"),
@@ -1014,6 +1022,94 @@ class Pick(unittest.TestCase):
         for lines in bad:
             with self.subTest(lines=lines), self.assertRaises(ValueError):
                 cr.pick(lines, ("os",), self.env, self.api)
+
+
+def hosted_jobs(queued: int, running: int = 0, label="macos-latest") -> list:
+    """This repository's jobs on a hosted label, as the jobs API lists them."""
+    return [{"status": "queued", "labels": [label]}] * queued + [
+        {"status": "in_progress", "labels": [label]}
+    ] * running
+
+
+class FinishFirst(_PickBase):
+    """just-buildit.github.io#265: a leg goes where it would finish first.
+
+    Before, a leg went self-hosted only while a runner was idle at plan
+    time, so a busy Mac took nothing however deep the hosted queue: it sat
+    idle for hours beside some 30 queued hosted macOS legs. Units are
+    hosted legs; a leg on the Mac costs ``Pool.leg_time`` (0.5) of one, and
+    the hosted side runs ``Pool.hosted_slots`` (5) at once.
+    """
+
+    def legs(self, n: int) -> "list[str]":
+        return self.plan(n)[0]
+
+    def plan(self, n: int) -> "tuple[list[Any], list[str]]":
+        m = {"include": [{"os": "macos-latest"}] * n}
+        return self.run_pick(["m=" + json.dumps(m)])
+
+    def test_an_idle_mac_takes_a_leg(self) -> None:
+        # Nothing ahead of it on either side: 0.5 against 1.
+        self.assertEqual(self.legs(1), [MAC])
+
+    def test_a_busy_mac_takes_legs_beside_a_deep_hosted_queue(self) -> None:
+        # The case #265 measured: one busy Mac, 5 hosted legs running and
+        # 25 queued. A new hosted leg finishes in round 7; the Mac finishes its
+        # current job and then one leg every 0.5.
+        self.api.runners = [runner(busy=True)]
+        self.api.runs = {7: hosted_jobs(25, 5)}
+        legs, log = self.plan(15)
+        # ceil((1 + k) / 1) * 0.5 < ceil((30 + 1) / 5) = 7 for k < 13.
+        self.assertEqual(legs, [MAC] * 12 + ["macos-latest"] * 3)
+        self.assertIn("macOS ARM64: 12 of 15 leg(s) self-hosted", log)
+
+    def test_a_mac_with_a_long_backlog_stays_hosted(self) -> None:
+        # Busy, with 12 of this repository's jobs already queued for it:
+        # 7 hosted legs ahead finish within 2 rounds, the Mac's in 7.
+        self.api.runners = [runner(busy=True)]
+        self.api.runs = {
+            7: [{"status": "queued", "labels": MAC}] * 12 + hosted_jobs(2, 5)
+        }
+        self.assertEqual(self.legs(3), ["macos-latest"] * 3)
+
+    def test_only_the_hosted_labels_the_pool_replaces_count(self) -> None:
+        # x64 and Linux queues are not the Mac's to relieve.
+        self.api.runners = [runner(busy=True)]
+        self.api.runs = {
+            7: hosted_jobs(30, label="macos-13")
+            + hosted_jobs(30, label="ubuntu-latest")
+        }
+        self.assertEqual(self.legs(1), ["macos-latest"])
+        self.api.runs = {7: hosted_jobs(30, label="macos-15")}
+        self.assertEqual(self.legs(1), [MAC])
+
+    def test_a_fork_stays_hosted_beside_a_deep_queue(self) -> None:
+        self.api.runs = {7: hosted_jobs(25, 5)}
+        self.env["GITHUB_EVENT_NAME"] = "pull_request"
+        self.env["GITHUB_EVENT_PATH"] = pr_event(self.tmp, "x/repo", False)
+        self.assertEqual(self.legs(3), ["macos-latest"] * 3)
+        self.assertEqual(self.api.calls, [])
+
+    def test_no_token_stays_hosted_beside_a_deep_queue(self) -> None:
+        self.api.runs = {7: hosted_jobs(25, 5)}
+        for var in ("JB_RUNNER_READ_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(var=var):
+                self.env[var] = ""
+                self.assertEqual(self.legs(3), ["macos-latest"] * 3)
+                self.assertEqual(self.api.calls, [])
+                self.env[var] = "t"
+
+    def test_no_opt_in_stays_hosted_beside_a_deep_queue(self) -> None:
+        # How a repository keeps its install smokes on stock runners: the
+        # step that plans them passes no JB_SELF_HOSTED_MACOS.
+        self.api.runs = {7: hosted_jobs(25, 5)}
+        del self.env["JB_SELF_HOSTED_MACOS"]
+        self.assertEqual(self.legs(3), ["macos-latest"] * 3)
+
+    def test_no_online_runner_stays_hosted_beside_a_deep_queue(self) -> None:
+        self.api.runs = {7: hosted_jobs(25, 5)}
+        self.api.runners = [runner(status="offline")]
+        self.assertEqual(self.legs(3), ["macos-latest"] * 3)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):

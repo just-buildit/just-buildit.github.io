@@ -1055,13 +1055,29 @@ class FinishFirst(_PickBase):
     def test_a_busy_mac_takes_legs_beside_a_deep_hosted_queue(self) -> None:
         # The case #265 measured: one busy Mac, 5 hosted legs running and
         # 25 queued. A new hosted leg finishes in round 7; the Mac finishes its
-        # current job and then one leg every 0.5.
+        # current job and then one leg every 0.5, up to max_backlog (3.2).
         self.api.runners = [runner(busy=True)]
         self.api.runs = {7: hosted_jobs(25, 5)}
         legs, log = self.plan(15)
-        # ceil((1 + k) / 1) * 0.5 < ceil((30 + 1) / 5) = 7 for k < 13.
-        self.assertEqual(legs, [MAC] * 12 + ["macos-latest"] * 3)
-        self.assertIn("macOS ARM64: 12 of 15 leg(s) self-hosted", log)
+        # (1 + k) * 0.5 <= 3.2 for k <= 5; all of them finish before 7.
+        self.assertEqual(legs, [MAC] * 5 + ["macos-latest"] * 10)
+        self.assertIn("macOS ARM64: 5 of 15 leg(s) self-hosted", log)
+
+    def test_one_plan_leaves_a_runner_at_most_max_backlog(self) -> None:
+        # A hosted queue deep enough that, uncapped, every leg would go to
+        # the pool. The cap bounds what an outage strands: 6 legs a runner.
+        self.api.runs = {7: hosted_jobs(200)}
+        self.assertEqual(self.legs(10), [MAC] * 6 + ["macos-latest"] * 4)
+        self.api.runners = [runner(), runner()]
+        self.assertEqual(self.legs(15), [MAC] * 12 + ["macos-latest"] * 3)
+
+    def test_a_pool_already_at_the_cap_takes_nothing(self) -> None:
+        # Another plan's legs, once queued, count against the cap: a second
+        # run sees the pool full and keeps every leg hosted.
+        self.api.runs = {
+            7: [{"status": "queued", "labels": MAC}] * 6 + hosted_jobs(200)
+        }
+        self.assertEqual(self.legs(3), ["macos-latest"] * 3)
 
     def test_a_mac_with_a_long_backlog_stays_hosted(self) -> None:
         # Busy, with 12 of this repository's jobs already queued for it:

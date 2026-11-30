@@ -64,10 +64,20 @@ Every leg it places joins the queue it went to. So an idle runner takes a
 leg, a busy one takes legs while the hosted queue is deeper than its own,
 and one with a long backlog takes none. Idle-only, as this was before
 #265, left a Mac idle for hours beside 30 queued hosted legs: one leg per
-run, and none while it was busy at plan time. What it cannot see biases
-it toward hosted, never toward the pool: another repository's jobs on
-the hosted label are not counted, though they share its slots, and a busy
-runner is counted as a whole leg from done.
+run, and none while it was busy at plan time.
+
+And never past :attr:`Pool.max_backlog`: a leg the pool would finish
+later than that stays hosted however deep the hosted queue. A leg queued
+for a runner that goes offline waits for it until GitHub drops the job,
+24 h later (the watchdog is just-buildit.github.io#267), so the cap is
+what bounds that loss, and the races below, per plan.
+
+What it cannot see cuts both ways. Toward hosted: another repository's
+jobs on the hosted labels share the slots but are not counted, and a busy
+runner counts as a whole leg however near done. Toward the POOL: its busy
+runners are read org-wide, but only this repository's jobs queued for
+them are, so another repository's queued legs are invisible. That is
+latent while one repository opts in, and the cap bounds it.
 
 :data:`HOSTED` trusts runner LABELS: a self-hosted runner registered with
 a hosted-looking label (``macos-latest``) would satisfy a "hosted" leg.
@@ -88,7 +98,10 @@ repository cannot use -- keeps the hosted label. It fails toward a hosted
 leg, never toward one queued for a runner that will not take it. List the
 leg that most needs the pool first. It decides at plan time: another
 repository's jobs, or a run planned in the same moment, can still take the
-runner first, and then the leg waits for it.
+runner first, and then the leg waits for it. Two runs planned together
+each see none of the other's legs until they are queued, so each can fill
+the pool to the cap: the pool's backlog is bounded by the cap times the
+plans racing, not by the cap alone.
 
 ``check``: no fork PR reaches a self-hosted runner
 ---------------------------------------------------
@@ -179,6 +192,9 @@ class Pool(NamedTuple):
     #: How many jobs on the hosted labels run at once: GitHub's concurrency
     #: cap for them, per account, so other repositories' jobs share it.
     hosted_slots: int
+    #: The latest a leg may finish on the pool, in hosted legs from now:
+    #: the most backlog one plan may leave it.
+    max_backlog: float
 
 
 #: The org's self-hosted pools. macOS: a Mac running each job in a
@@ -191,6 +207,17 @@ class Pool(NamedTuple):
 #: (median 0.39, 69 legs on the Mac in 8 such pairs), so a leg there costs
 #: 0.5 of a hosted one. Hosted macOS jobs ran 5 at once for 63% of the time
 #: any ran and more than 5 for 3%: GitHub Free's macOS cap is 5.
+#:
+#: ``max_backlog``: a leg on the pool must finish within the time a hosted
+#: leg waits at the 90th percentile plus one Mac leg -- 117.4 min of queue
+#: (411 hosted test legs, created to started; median 24.6, max 212) plus
+#: 16.9 min, the Mac's median leg -- which is 134.3 min, or 3.2 hosted
+#: legs of 41.8 min (their median). With ``leg_time`` 0.5 that is 6 legs
+#: per runner, a busy one's included. The median wait would cap it at one
+#: hosted leg: 2 legs for an idle runner, 1 for a busy one, little more
+#: than idle-only. Past the 90th percentile the pool is relieving a queue
+#: deeper than nine in ten of those measured, and an outage would cost more
+#: legs than that rarely saves.
 POOLS = (
     Pool(
         "macOS ARM64",
@@ -199,6 +226,7 @@ POOLS = (
         "JB_SELF_HOSTED_MACOS",
         leg_time=0.5,
         hosted_slots=5,
+        max_backlog=3.2,
     ),
 )
 
@@ -457,13 +485,17 @@ class Backlog:
     *runners* starts once ``ceil(n / runners)`` rounds of legs are done,
     each round :attr:`Pool.leg_time` long; on the hosted side, the same
     over :attr:`Pool.hosted_slots`. A leg goes to the pool only when it
-    would finish there strictly SOONER, so a tie stays hosted.
+    would finish there strictly SOONER, so a tie stays hosted, and no
+    later than :attr:`Pool.max_backlog`, however deep the hosted queue.
 
     >>> b = Backlog(POOLS[0], runners=1, ahead=1, hosted_ahead=12)
     >>> [b.take() for _ in range(6)]
     [True, True, True, True, False, False]
     >>> b.taken, b.ahead, b.hosted_ahead
     (4, 5, 14)
+    >>> deep = Backlog(POOLS[0], runners=1, hosted_ahead=100)
+    >>> sum(deep.take() for _ in range(10))
+    6
     """
 
     def __init__(
@@ -493,7 +525,7 @@ class Backlog:
     def take(self) -> bool:
         """Place the next leg; True when it goes to the pool."""
         mine, theirs = self.finish()
-        if mine < theirs:
+        if mine < theirs and mine <= self.pool.max_backlog:
             self.ahead += 1
             self.taken += 1
             return True

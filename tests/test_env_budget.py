@@ -7,7 +7,7 @@ argument space. doppler holds its whole Makefile to 3500 added bytes
 (test_make_env_budget.py), and the re-vendor of #257 broke it at 3815:
 standard.mk exported the hook script (_STD_GIT_HOOK, 976 bytes) and the
 hook-types script (_STD_HOOK_TYPES_SH, 1477) to every recipe, though only
-`setup` reads them. They are now target-specific exports of `setup`.
+`setup` reads them. They are now target-specific exports of the one recipe that reads them.
 
 The case dumps a recipe's environment under a bare makefile and under a
 minimal adopter that includes standard.mk, and names what standard.mk
@@ -102,7 +102,10 @@ class EveryRecipeEnvironment(unittest.TestCase):
     def test_a_global_hook_export_is_caught(self):
         """The #257 shape: `export _STD_GIT_HOOK` at file scope."""
         text = STD.read_text("utf-8")
-        old = "setup: export _STD_GIT_HOOK = $(_STD_GIT_HOOK_TEXT)\n"
+        old = (
+            ".std-install-hooks: export _STD_GIT_HOOK = "
+            "$(_STD_GIT_HOOK_TEXT)\n"
+        )
         self.assertEqual(text.count(old), 1, "the fix moved; update this")
         added = added_env(
             text.replace(old, "export _STD_GIT_HOOK = $(_STD_GIT_HOOK_TEXT)\n")

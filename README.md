@@ -159,3 +159,7 @@ the just-buildit/.github README.
 GitHub auto-enables Pages for repos named `<org>.github.io`; no
 configuration needed. The `.nojekyll` file disables Jekyll processing
 so raw files (including `.sh` and `.toml`) are served as-is.
+
+## Authors
+
+Matthew T. Hunter, Ph.D. and Claude Code et al. (AI Assistance)

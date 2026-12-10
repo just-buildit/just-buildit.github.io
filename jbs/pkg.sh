@@ -13,11 +13,9 @@
 #
 # Print the winget executable to invoke, or return 1 when there is none.
 #
-# The NAME differs by which bash is running. MSYS2, Cygwin and Git Bash
-# resolve a bare `winget`, because the Windows loader appends PATHEXT; from
-# WSL only the explicit `winget.exe` resolves, because a Linux PATH lookup
-# has no PATHEXT to append and the interop directory holds only the .exe.
-# Both are tried rather than one being assumed.
+# From WSL only the explicit `winget.exe` resolves, because a Linux PATH
+# lookup has no PATHEXT to append and the interop directory holds only the
+# .exe. A bare `winget` is tried first, for a shim of that name.
 #
 # JB_WINGET overrides, set to a stub for a test or to empty for "none here".
 # PATH cannot express either: the WindowsApps interop directory is on PATH in
@@ -84,21 +82,10 @@ _powershell_bin() {
 }
 
 # _win_path LOCAL / _local_path WINDOWS -- translate a path across the
-# boundary: wslpath under WSL, cygpath under MSYS2, Cygwin and Git Bash.
-_win_path() {
-	if command -v wslpath >/dev/null 2>&1; then
-		wslpath -w "$1"
-	else
-		cygpath -w "$1"
-	fi
-}
-_local_path() {
-	if command -v wslpath >/dev/null 2>&1; then
-		wslpath -u "$1"
-	else
-		cygpath -u "$1"
-	fi
-}
+# boundary, with wslpath: this runs under WSL only (native Windows is
+# PowerShell, and has no bash to ask).
+_win_path() { wslpath -w "$1"; }
+_local_path() { wslpath -u "$1"; }
 
 # _ps_literal TEXT -- TEXT as a PowerShell single-quoted string. The quote
 # goes through a variable, not an escaped quote in the replacement, whose
@@ -172,7 +159,7 @@ _vswhere() {
 # browser does. It is NOT --ssl-no-revoke, and never --insecure.
 #
 # Decided from the first line of `curl -V`, the backend list. Any other
-# curl -- Linux, macOS, an OpenSSL MSYS2 curl -- gets nothing, which also
+# curl -- Linux, macOS -- gets nothing, which also
 # keeps the flag (curl >= 7.70) away from an old macOS curl that would
 # reject it. A multi-backend build naming "(Schannel)" gets it too; curl
 # accepts it there and the OpenSSL backend ignores it. `read < <(...)`, not
@@ -201,47 +188,25 @@ _curl_tls_init() {
 # Install uv, the ONE way every just-bashit entry point does it: get-jb.sh,
 # setup-system's tools step and jbx's Python runner all call this (#171).
 #
-# On Windows (a MINGW/MSYS/CYGWIN uname) with winget present, through winget
-# (id astral-sh.uv). winget chooses the build for the MACHINE: on ARM64
-# Windows it lists uv-aarch64-pc-windows-msvc.zip (measured 2026-10-31).
-# astral's install.sh chooses from `uname -m` alone, with no override, and
-# from x64 Git Bash -- an emulated process on ARM64 Windows -- that reads
-# x86_64, so it installed an x64 uv that then ran emulated. Choosing the
-# architecture is left to winget, so nothing here detects one.
+# astral's install.sh. It needs awk (a minimal Debian 13 WSL image has none)
+# and curl, and is refused with the reason when either is missing. (Native
+# Windows installs uv with winget from setup-system.ps1; there is no bash.)
 #
-# Everywhere else, and on Windows when winget is absent or fails, astral's
-# install.sh. It needs awk (a minimal Debian 13 WSL image has none) and
-# curl, and is refused with the reason when either is missing.
-#
-# Prints the directory uv is in on stdout, and only that; the installers'
-# own output goes to stderr. winget links a portable package into
-# %LOCALAPPDATA%\Microsoft\WinGet\Links and adds that to the USER PATH, which
-# reaches new shells and not the running one -- so the caller, which knows
-# whether it can change its own PATH, decides what to do with the directory.
+# Prints the directory uv is in on stdout, and only that; the installer's
+# own output goes to stderr, so the caller, which knows whether it can
+# change its own PATH, decides what to do with the directory.
 #
 # -n prints the command that would run, and runs nothing.
 #
 # Example:
 #   dir="$(install-uv)" && PATH="${dir}:${PATH}"
 # ---------------------------------------------------------------------------
-_UV_WINGET_ID="astral-sh.uv"
+# (no winget id: native Windows installs uv from setup-system.ps1)
 _UV_INSTALL_SH="https://astral.sh/uv/install.sh"
-
-# _winget_links_dir -- where winget links a portable package's executables,
-# as a path this shell can open. Read from LOCALAPPDATA, which Git Bash and
-# MSYS2 inherit from Windows.
-_winget_links_dir() {
-	local base="${LOCALAPPDATA:-}"
-	[ -n "${base}" ] || return 1
-	if command -v cygpath >/dev/null 2>&1; then
-		base="$(cygpath -u "${base}")" || return 1
-	fi
-	printf '%s\n' "${base}/Microsoft/WinGet/Links"
-}
 
 # _cmd_dir_in NAME DIR [last] -- print the directory command NAME resolves
 # to with DIR added to PATH -- first, or last with `last` -- or return 1. A
-# resolution rather than a test for DIR/NAME: Git Bash finds uv.exe as `uv`,
+# resolution rather than a test for DIR/NAME: a Windows build is found as `uv`
 # and astral's installer honours UV_INSTALL_DIR, so DIR is only where it
 # USUALLY lands.
 _cmd_dir_in() {
@@ -251,36 +216,13 @@ _cmd_dir_in() {
 	printf '%s\n' "${p%/*}"
 }
 
-# _winget_install_line WINGET ID -- the winget install command for ID, as
-# the one line a dry run prints. IFS set here: setup-system sources this
-# under IFS=$'\n\t', which would join the flags one per line.
-_winget_install_line() {
-	(
-		IFS=' '
-		printf '%s install --id %s %s\n' "$1" "$2" "${_WINGET_INSTALL_FLAGS[*]}"
-	)
-}
-
-# _winget_portable WINGET ID NAME -- install the portable winget package ID
-# unless it is installed already, then print the directory command NAME
-# resolves to with winget's Links directory first on PATH (install-uv, and
-# setup-system's claude step, #189). Returns 1 when either part fails.
-_winget_portable() {
-	local links
-	links="$(_winget_links_dir)" &&
-		{ _winget_installed "$1" "$2" ||
-			"$1" install --id "$2" "${_WINGET_INSTALL_FLAGS[@]}" >&2; } &&
-		_cmd_dir_in "$3" "${links}"
-}
-
 install-uv() {
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
 		Usage: install-uv [-n]
 
-		  Install uv: through winget (astral-sh.uv) on Windows, which picks
-		  the machine's native build; through astral's install.sh elsewhere,
-		  or when winget is absent or fails. Prints the directory uv is in.
+		  Install uv through astral's install.sh. Prints the directory uv
+		  is in.
 
 		Options:
 		  -n  Print the command that would run, and run nothing.
@@ -304,25 +246,7 @@ install-uv() {
 	done
 	shift "$((OPTIND - 1))"
 
-	local os _w dir tmp
-	os="${JB_UNAME_S:-$(uname -s)}"
-	case "${os}" in
-	MINGW* | MSYS* | CYGWIN*)
-		if _w="$(winget-bin)"; then
-			if [ "${dry}" -eq 1 ]; then
-				_winget_install_line "${_w}" "${_UV_WINGET_ID}"
-				return 0
-			fi
-			if dir="$(_winget_portable "${_w}" "${_UV_WINGET_ID}" uv)"; then
-				printf '%s\n' "${dir}"
-				return 0
-			fi
-			echo "install-uv: winget did not install ${_UV_WINGET_ID};" \
-				"falling back to ${_UV_INSTALL_SH}, whose build matches" \
-				"this shell's architecture, not the machine's" >&2
-		fi
-		;;
-	esac
+	local dir tmp
 
 	if [ "${dry}" -eq 1 ]; then
 		printf 'curl -LsSf %s | sh\n' "${_UV_INSTALL_SH}"
@@ -376,7 +300,7 @@ get-pkg-mgr() {
 		  -h  Show this message and exit.
 
 		Output:
-		  One of: apt, pacman, brew, dnf, zypper, apk, msys2, winget.
+		  One of: apt, pacman, brew, dnf, zypper, apk, winget.
 
 		Examples:
 		  pm=$(get-pkg-mgr)
@@ -399,10 +323,8 @@ get-pkg-mgr() {
 	done
 	shift "$((OPTIND - 1))"
 
-	# Read through JB_UNAME_S so a test can pin a platform. Without it the
-	# Windows arm below is exercised on no runner at all: the Linux and
-	# macOS ones never reach it, and the Windows one has pacman, so its
-	# winget branch would never run.
+	# Read through JB_UNAME_S so a test can pin a platform: the Windows-bash
+	# refusal below is reached on no Linux or macOS runner otherwise.
 	local os
 	os="${JB_UNAME_S:-$(uname -s)}"
 	case "${os}" in
@@ -428,22 +350,14 @@ get-pkg-mgr() {
 			;;
 		esac
 		;;
-	MINGW* | MSYS* | CYGWIN*)
-		# MSYS2 and Git Bash report the same uname, so uname alone cannot
-		# tell them apart — pacman is what does. MSYS2 has it and owns the
-		# UCRT64 toolchain, so it keeps the msys2 section. Git Bash has no
-		# pacman at all and until now was handed pacman instructions it had
-		# no way to run; winget is the manager that machine actually has.
-		#
-		# Neither present falls back to msys2, whose section only ever
-		# prints what to run by hand.
-		if command -v pacman >/dev/null 2>&1; then
-			echo "msys2"
-		elif winget-bin >/dev/null 2>&1; then
-			echo "winget"
-		else
-			echo "msys2"
-		fi
+	*_NT-*)
+		# A bash on native Windows reports <ENV>_NT-<version> (every such
+		# environment does); there is no bash path on native Windows any
+		# more. Say what to run instead of "unsupported OS".
+		printf 'error: bash on native Windows (%s) is not supported\n' "${os}" >&2
+		printf '       Use PowerShell:  irm https://just-buildit.github.io/get-jb.ps1 | iex\n' >&2
+		printf '       or WSL, where this runs as on any Linux.\n' >&2
+		return 1
 		;;
 	*)
 		printf "error: unsupported OS '%s'\n" "${os}" >&2
@@ -470,7 +384,7 @@ get-pkg-version() {
 
 		Arguments:
 		  PM   Package manager name: apt, pacman, brew, dnf, zypper, apk,
-		       msys2, winget.
+		       winget.
 		  PKG  Package name as known to the package manager.
 
 		Examples:
@@ -496,7 +410,7 @@ get-pkg-version() {
 
 	local pm="${1:-}" pkg="${2:-}" out
 	case "${pm}" in
-	pacman | msys2)
+	pacman)
 		out=$(pacman -Q "${pkg}" 2>/dev/null) || true
 		if [[ -n "${out}" ]]; then printf '%s\n' "${out#* }"; fi
 		;;

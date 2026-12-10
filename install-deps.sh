@@ -56,12 +56,13 @@ read -r -d '' HELP <<-'EOF' || true
 	    cmd = ["apt-get", "install", "-y", "libzmq3-dev=4.3.4-1"]
 
 	  Supported package managers: apt, pacman, brew, dnf, zypper, apk,
-	  msys2, winget.
+	  winget.
 
-	  Windows has two sections. msys2 never runs anything — it prints the
-	  pacman line to paste into a UCRT64 shell. winget DOES install, one
-	  package per invocation, skipping any id `winget list` already finds.
-	  Package names there are winget ids, e.g. "Python.Python.3.13".
+	  The winget section, reached with -s winget from WSL (the Windows
+	  side), DOES install, one package per invocation, skipping any id
+	  `winget list` already finds. Package names there are winget ids, e.g.
+	  "Python.Python.3.13". On native Windows there is no bash:
+	  install-deps.ps1 reads the same [GROUP.winget] tables.
 
 	  A winget package that provides Visual Studio workloads or components
 	  names their ids in a table keyed by its id, probed with vswhere
@@ -421,8 +422,7 @@ _vs_requires() {
 # -ArgumentList with spaces, so an argument holding one is double-quoted --
 # no Windows path or workload id can itself contain a double quote. EXE
 # starts in %SystemRoot%, so a WSL working directory (a UNC path) never
-# reaches it. MSYS path conversion is off: it would rewrite the command
-# before Windows saw it.
+# reaches it.
 #
 # JB_WIN_EXIT names a stand-in for PowerShell, for a test: it gets
 # [--runas | --ssh DEST] EXE ARG... and reports the code the same way.
@@ -477,8 +477,7 @@ _win_exit() {
 		jb-exit:*) _WIN_RC="${_l#jb-exit:}" ;;
 		*) printf '%s\n' "${_l}" >&2 ;;
 		esac
-	done 3>&1 < <(MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 \
-		"${_cmd[@]}" 2>&1 >&3 3>&- || true)
+	done 3>&1 < <("${_cmd[@]}" 2>&1 >&3 3>&- || true)
 }
 
 # The exit codes that mean "reboot required": Windows' own
@@ -919,15 +918,6 @@ _do_install() {
 			# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
 			_run "${_w}" install --id "${_p}" "${_WINGET_INSTALL_FLAGS[@]}"
 		done
-		;;
-	msys2)
-		# msys2 is Windows — always print instructions, never run.
-		echo "Windows/MSYS2: open a UCRT64 shell and run:"
-		(
-			IFS=' '
-			echo "  pacman -S $*"
-		)
-		exit 0
 		;;
 	*)
 		echo "error: unknown section '${section}'" >&2

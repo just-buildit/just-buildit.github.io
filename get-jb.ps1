@@ -1,50 +1,51 @@
 <#
 .SYNOPSIS
-    Install jbx (just-runit) on native Windows from PowerShell, with no bash
-    window to open.
+    Install jbx (just-runit) on native Windows from PowerShell. No bash, no
+    Git for Windows, no MSYS2.
 
 .DESCRIPTION
-    The PowerShell front door to get-jb.sh:
+    The PowerShell front door:
 
         irm https://just-buildit.github.io/get-jb.ps1 | iex
         jbx setup-system
 
-    jbx and every library it runs are bash, so bash cannot be avoided -- but
-    it can be a runtime you never see. This script:
+    This script:
 
-      1. Finds Git for Windows' bash.exe (the registry, then `git` on PATH,
-         then the usual install directories). It never uses
-         C:\Windows\System32\bash.exe, which is the WSL launcher, not a
-         bash. When there is none it installs Git.Git with winget, silently,
-         and looks again.
-      2. Installs uv with winget (astral-sh.uv) when no uv is found, so an
-         ARM64 machine gets the native aarch64 build. winget's Links
-         directory is put on this session's PATH, which bash inherits, so
-         get-jb.sh below sees that uv and does not install its own.
-      3. Runs get-jb.sh in that bash -- the same installer a Linux or Git
-         Bash user sources, so jb/jbx have one implementation. Any JB_*
-         variable set in this session (JB_REINSTALL=1, say) reaches it.
-      4. Writes jbx and just-runit FUNCTIONS into a marked block of the
-         PowerShell profile, and defines them in this session too. They
-         forward their arguments, stdin and exit code to the jbx in bash.
+      1. Makes sure PowerShell 7 is here, installing Microsoft.PowerShell
+         with winget when it is not. The scripts jbx runs need it, and this
+         script itself runs in Windows PowerShell 5.1 on a bare machine, so
+         it cannot assume it.
+      2. Downloads just-runit.ps1 -- the native jbx -- from the same mirror
+         the scripts come from, to %LOCALAPPDATA%\just-bashit\.
+      3. Writes jbx and just-runit FUNCTIONS into a marked block of the
+         PowerShell profile, and defines them in this session too. Each is
+         one line: it calls just-runit.ps1 with the arguments it was given.
 
-    Re-running is how you update: get-jb.sh replaces an outdated jbx and the
+    Re-running is how you update: just-runit.ps1 is downloaded again and the
     profile block is rewritten in place, never duplicated.
 
     Safe to `iex`: nothing here calls `exit`, its helper functions are
     removed again when it finishes, and a failure is one thrown error that
     names what to do -- your session stays open either way.
 
+    What is NOT installed, deliberately: bash, Git for Windows, and uv. An
+    earlier version of this script found Git for Windows' bash (installing
+    it when absent), ran get-jb.sh in it and forwarded every jbx call into
+    it through environment variables to survive MSYS's argument mangling.
+    All of that is gone: just-runit.ps1 runs PowerShell scripts directly.
+    A bash script or a function call has no meaning without bash and is
+    refused with a pointer to WSL. `jbx setup-system` installs git and uv.
+
     The profile. $PROFILE.CurrentUserAllHosts differs between Windows
     PowerShell 5.1 (Documents\WindowsPowerShell\profile.ps1) and PowerShell
     7 (Documents\PowerShell\profile.ps1), so the block is written to BOTH:
-    a machine that only has 5.1 today gets pwsh 7 from setup-system, and
+    a machine that only has 5.1 today gets pwsh 7 from this script, and
     jbx should work there the moment it is installed. Documents is always
     the LOCAL one, %USERPROFILE%\Documents, never a folder OneDrive
     redirects it to: OneDrive is unreliable, and a profile there can be an
     online-only placeholder nothing can read (#202). While Documents is
     still redirected, PowerShell reads its profile from there instead, so
-    a warning names `jbx setup-system -s folders`, which moves it back
+    a warning names `jbx setup-system -Steps folders`, which moves it back
     (#204). JB_PS_PROFILE names the file to use instead (tests, or a
     custom profile).
 
@@ -53,46 +54,28 @@
     Documents folder OneDrive still redirects after it was uninstalled --
     reading it needs OneDrive, and it is not running (#202). Each such
     profile is named on one line with the fix; the other profile, the
-    driver and this session's jbx are still set up, and the run then ends
+    runner and this session's jbx are still set up, and the run then ends
     in one thrown error naming every profile it skipped.
 
-    How arguments cross. A Windows program hands bash one command line,
-    which the MSYS runtime splits with rules of its own: it globs `*`,
-    treats ' as a quote, and mangles an embedded ". So the functions pass
-    nothing on that line. Each argument travels in the environment
-    (JB_PS_ARGC, JB_PS_ARG1..N) to a small driver, jbx-ps.sh, which rebuilds
-    "$@" and execs jbx. Every argument arrives byte for byte, empty ones
-    included, in both PowerShell editions.
-
-    Who called. The functions also export JB_CALLER=pwsh. setup-system
-    reads it: a PowerShell window cannot `exec bash -l`, and needs none of
-    the bash reload reasons (each jbx call starts a fresh login bash), so it
-    is told to open a new PowerShell window only when an install put a
-    directory on the Windows PATH that this window predates (#179).
-
-    PowerShell scripts. A script run in bash cannot change this session, so
-    when jbx resolves a call to a PowerShell script ([aliases.ps1], then
-    NAME.ps1), it hands the script back through JB_PS1_OUT and the function
-    runs it here, dot-sourced, with the arguments as typed. jbx still does
-    all the resolving and fetching; see Get-JbProfileBlock.
+    Upgrading from the bash-backed jbx. The marked block is replaced in
+    place, so a profile that has the old block gets the new one. The old
+    ~/.local/bin/jbx and the Git for Windows it ran in are left alone: Git
+    Bash users still use them.
 
     Environment:
       JB_PS_PROFILE   the profile file(s) to write, separated like PATH
                       (default: both editions')
-      JB_BASH         use this bash; skips the search (tests)
+      JB_JBS_BASE     where just-runit.ps1 comes from: an http(s) URL, a
+                      file:// URL or a directory (tests)
+                      (default https://just-buildit.github.io/jbs)
+      JB_RUNNER_DIR   where just-runit.ps1 is installed
+                      (default %LOCALAPPDATA%\just-bashit)
       JB_WINGET       use this winget; empty means "no winget" (tests)
-      JB_GET_JB_URL   where get-jb.sh comes from
-                      (default https://just-buildit.github.io/get-jb.sh)
 
 .EXAMPLE
     irm https://just-buildit.github.io/get-jb.ps1 | iex
 
     Install, then `jbx setup-system` sets up the rest of the machine.
-
-.EXAMPLE
-    $env:JB_REINSTALL = '1'; irm https://just-buildit.github.io/get-jb.ps1 | iex
-
-    Reinstall jbx even when it is already current.
 
 .NOTES
     Windows PowerShell 5.1 runs a profile only when the execution policy
@@ -106,7 +89,7 @@
 # of the file), because `irm | iex` defines them in the caller's session.
 $JbBlockBegin = '# >>> just-bashit get-jb.ps1 >>>'
 $JbBlockEnd = '# <<< just-bashit get-jb.ps1 <<<'
-$JbDefaultUrl = 'https://just-buildit.github.io/get-jb.sh'
+$JbDefaultBase = 'https://just-buildit.github.io/jbs'
 
 function Get-JbWingetFlag {
     <#
@@ -129,73 +112,6 @@ function Test-JbWindows {
     #>
     [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 }
-
-function Get-GitBashCandidate {
-    <#
-    .SYNOPSIS
-        Where Git for Windows' bash.exe may be, most authoritative first.
-    .DESCRIPTION
-        The installer records its directory in the registry (machine or
-        per-user install, native or WOW64 view). Then the directory of the
-        `git` on PATH -- Git\cmd\git.exe or Git\mingw64\bin\git.exe, both two
-        levels below the root. Then the default install directories.
-    #>
-    $roots = New-Object System.Collections.Generic.List[string]
-    foreach ($key in 'HKLM:\SOFTWARE\GitForWindows',
-        'HKLM:\SOFTWARE\WOW6432Node\GitForWindows',
-        'HKCU:\SOFTWARE\GitForWindows') {
-        $p = Get-ItemProperty -Path $key -Name InstallPath -ErrorAction SilentlyContinue
-        if ($p) { $roots.Add($p.InstallPath) }
-    }
-    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($git) {
-        $root = Split-Path (Split-Path $git.Source -Parent) -Parent
-        if ((Split-Path $root -Leaf) -eq 'mingw64') { $root = Split-Path $root -Parent }
-        $roots.Add($root)
-    }
-    foreach ($base in $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) {
-        if ($base) { $roots.Add((Join-Path $base 'Git')) }
-    }
-    if ($env:LOCALAPPDATA) { $roots.Add((Join-Path $env:LOCALAPPDATA 'Programs\Git')) }
-    foreach ($r in $roots) { Join-Path $r 'bin\bash.exe' }
-}
-
-function Find-GitBash {
-    <#
-    .SYNOPSIS
-        The first candidate that exists and is not the WSL launcher, or
-        nothing.
-    .DESCRIPTION
-        System32\bash.exe starts WSL, a whole Linux distribution with its
-        own filesystem, and is never a substitute: jbx installed there would
-        live in a different home than the one Windows sees. It is refused
-        by path, however a candidate list came to name it.
-    .EXAMPLE
-        Find-GitBash -Candidate 'C:\Windows\System32\bash.exe', 'C:\Program Files\Git\bin\bash.exe'
-    #>
-    param([AllowEmptyCollection()][string[]]$Candidate = @(Get-GitBashCandidate))
-    foreach ($c in $Candidate) {
-        if (-not $c) { continue }
-        if ($c -match '[\\/](System32|SysWOW64|Sysnative)[\\/]bash\.exe$') { continue }
-        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
-    }
-}
-
-function Find-JbBash {
-    <#
-    .SYNOPSIS
-        The bash the jbx functions run: JB_BASH, else Find-GitBash; nothing
-        when there is neither.
-    .DESCRIPTION
-        One answer for every writer of the profile block: this install, and
-        windows-folders.ps1 rewriting the block into a restored Documents
-        folder (#204).
-    #>
-    if ($env:JB_BASH) { return $env:JB_BASH }
-    Find-GitBash
-}
-
 function Find-JbWinget {
     <#
     .SYNOPSIS
@@ -221,35 +137,125 @@ function Install-JbWingetPackage {
     & $Winget install --id $Id @flags
 }
 
-function Add-JbWingetLink {
+function Find-JbPwsh {
     <#
     .SYNOPSIS
-        Put winget's Links directories on this session's PATH.
+        A PowerShell 7 executable, or nothing.
     .DESCRIPTION
-        winget links a portable package such as uv there and adds the
-        directory to the USER PATH -- which a running session never
-        rereads. Adding it here is what lets bash, which inherits this
-        environment, see a uv installed a moment ago.
+        PATH first, then where the MSI and winget put it: a pwsh installed
+        a moment ago is not on this session's PATH yet (the machine PATH
+        was read at startup), which is the usual reason a fresh install
+        looks "missing". just-runit.ps1 has the same lookup; this file is
+        fetched on its own and cannot share it.
     #>
-    $dirs = @()
-    if ($env:LOCALAPPDATA) { $dirs += Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links' }
-    if ($env:ProgramFiles) { $dirs += Join-Path $env:ProgramFiles 'WinGet\Links' }
-    $parts = @($env:PATH -split [IO.Path]::PathSeparator)
-    foreach ($d in $dirs) {
-        if ((Test-Path -LiteralPath $d) -and ($parts -notcontains $d)) {
-            $env:PATH = $d + [IO.Path]::PathSeparator + $env:PATH
-        }
+    $cmd = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    foreach ($base in $env:ProgramFiles, $env:ProgramW6432) {
+        if (-not $base) { continue }
+        $p = Join-Path (Join-Path (Join-Path $base 'PowerShell') '7') 'pwsh.exe'
+        if (Test-Path -LiteralPath $p) { return $p }
     }
 }
 
-function Find-JbUv {
+function Get-JbRunnerPath {
     <#
     .SYNOPSIS
-        The uv this session can run, or nothing.
+        Where just-runit.ps1 is installed.
     #>
-    $uv = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($uv) { $uv.Source }
+    $dir = $env:JB_RUNNER_DIR
+    if (-not $dir) {
+        $base = $env:LOCALAPPDATA
+        if (-not $base) { $base = Join-Path $HOME '.local/share' }
+        $dir = Join-Path $base 'just-bashit'
+    }
+    Join-Path $dir 'just-runit.ps1'
+}
+
+function Invoke-JbDownload {
+    <#
+    .SYNOPSIS
+        Fetch Url to Path through a temp file, so a failed fetch never
+        replaces a runner that works.
+    .DESCRIPTION
+        An http(s) URL is downloaded; a file:// URL or a directory path is
+        copied, which is how a test serves the mirror with no network.
+    #>
+    param([Parameter(Mandatory)][string]$Url, [Parameter(Mandatory)][string]$Path)
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $tmp = "$Path.new"
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    try {
+        if ($Url -match '^https?://') {
+            # Windows PowerShell 5.1 still defaults to protocols GitHub
+            # Pages refuses; TLS 1.2 by hand.
+            [Net.ServicePointManager]::SecurityProtocol =
+                [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing
+        } else {
+            Copy-Item -LiteralPath ($Url -replace '^file:///', '') -Destination $tmp
+        }
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-JbRunner {
+    <#
+    .SYNOPSIS
+        Download just-runit.ps1 to Path; return Path.
+    .DESCRIPTION
+        Unblocked after the download: a file that carries a Mark of the Web
+        is refused by the RemoteSigned policy pwsh 7 defaults to, and the
+        profile function would then fail on every call with a security
+        error that names no cause.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $base = $env:JB_JBS_BASE
+    if (-not $base) { $base = $JbDefaultBase }
+    $url = $base.TrimEnd('/', '\') + '/just-runit.ps1'
+    try {
+        Invoke-JbDownload -Url $url -Path $Path
+    } catch {
+        throw "get-jb.ps1: could not download $url ($($_.Exception.Message))"
+    }
+    Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
+    $Path
+}
+
+function Get-JbProfileBlock {
+    <#
+    .SYNOPSIS
+        The lines between the markers: jbx and just-runit as functions that
+        call just-runit.ps1.
+    .DESCRIPTION
+        One line each, `global:` so the same text defines them in this
+        session (from inside a function) and in a profile. The function
+        takes no param block on purpose: `$args` then carries every
+        argument exactly as typed, so `jbx setup-system -DryRun` reaches
+        the script with -DryRun still a plain string, not bound to
+        anything here, and an unquoted `-Steps ssh,git` arrives as an
+        array that just-runit.ps1 joins with a comma.
+
+        The runner sets $LASTEXITCODE to the script's status and never
+        calls `exit`, so calling it from a function leaves the session
+        alone and the status readable afterwards.
+    .EXAMPLE
+        Get-JbProfileBlock -Runner 'C:\Users\me\AppData\Local\just-bashit\just-runit.ps1'
+    #>
+    param([Parameter(Mandatory)][string]$Runner)
+    $r = $Runner -replace "'", "''"
+    $lines = @(
+        '# jbx runs PowerShell scripts through just-runit.ps1; no bash is involved.'
+        '# Written by get-jb.ps1 (https://just-buildit.github.io/get-jb.ps1);'
+        '# re-run it to refresh this block, or delete the block to remove jbx.'
+    )
+    foreach ($name in 'jbx', 'just-runit') {
+        $lines += "function global:$name { & '$r' @args }"
+    }
+    , $lines
 }
 
 function Get-JbProfilePath {
@@ -286,200 +292,6 @@ function Get-JbProfilePath {
     foreach ($edition in 'WindowsPowerShell', 'PowerShell') {
         Join-Path (Join-Path $Documents $edition) 'profile.ps1'
     }
-}
-
-function Get-JbDriverPath {
-    <#
-    .SYNOPSIS
-        Where jbx-ps.sh lives: Windows' per-user app data, or the XDG data
-        directory elsewhere.
-    #>
-    $base = $env:LOCALAPPDATA
-    if (-not $base) { $base = Join-Path $HOME '.local/share' }
-    Join-Path (Join-Path $base 'just-bashit') 'jbx-ps.sh'
-}
-
-function Get-JbDriverText {
-    <#
-    .SYNOPSIS
-        The bash side of the forwarding functions.
-    .DESCRIPTION
-        Rebuilds "$@" from JB_PS_ARGC and JB_PS_ARG1..N, unsets them so they
-        do not leak into what jbx runs, puts ~/.local/bin first on PATH
-        (where get-jb.sh installed jbx), and runs the command the function
-        named in JB_PS_NAME. An argument PowerShell sent as empty arrives
-        empty: Windows deletes a variable set to '', and an unset one reads
-        as '' here.
-
-        Then the reload marker (JB_RELOAD_MARKER): the `path DIR` lines what
-        ran appended are bash paths, and cygpath, which only this side has,
-        rewrites each as the Windows path the function puts on $env:PATH.
-        Where there is no cygpath (pwsh on Linux or macOS) they already are
-        the paths the session uses. The command's exit status is the
-        driver's.
-    #>
-    @'
-# jbx-ps.sh -- written by get-jb.ps1, which also refreshes it. The
-# PowerShell jbx function passes its arguments in the environment, not on
-# bash's command line, which the MSYS runtime would glob and re-quote.
-_jb_n=${JB_PS_ARGC:-0}
-_jb_i=1
-set --
-while [ "${_jb_i}" -le "${_jb_n}" ]; do
-	eval "set -- \"\$@\" \"\${JB_PS_ARG${_jb_i}-}\""
-	unset "JB_PS_ARG${_jb_i}"
-	_jb_i=$((_jb_i + 1))
-done
-_jb_cmd=${JB_PS_NAME:-jbx}
-unset JB_PS_ARGC JB_PS_NAME _jb_i _jb_n
-case ":${PATH}:" in
-*":${HOME}/.local/bin:"*) ;;
-*) PATH="${HOME}/.local/bin:${PATH}" ;;
-esac
-"${_jb_cmd}" "$@"
-_jb_rc=$?
-if [ -s "${JB_RELOAD_MARKER:-}" ] && command -v cygpath >/dev/null 2>&1; then
-	while IFS=' ' read -r _jb_k _jb_a; do
-		[ "${_jb_k}" = path ] && _jb_a=$(cygpath -w "${_jb_a}")
-		printf '%s %s\n' "${_jb_k}" "${_jb_a}"
-	done <"${JB_RELOAD_MARKER}" >"${JB_RELOAD_MARKER}.w" &&
-		mv -f "${JB_RELOAD_MARKER}.w" "${JB_RELOAD_MARKER}"
-fi
-exit "${_jb_rc}"
-'@
-}
-
-function Get-JbProfileBlock {
-    <#
-    .SYNOPSIS
-        The lines between the markers: jbx and just-runit as functions that
-        forward to bash, and run a PowerShell script jbx resolves in the
-        session itself.
-    .DESCRIPTION
-        One body, stamped out per name. `global:` so the same text defines
-        them in this session (from inside a function) and in a profile.
-
-        Forwarding, in order: the arguments go in the environment (see the
-        driver), an array argument joined with commas -- PowerShell parses an
-        unquoted `-s sshd,git` as an array, which [string] would join with a
-        space, and every comma list jbx takes (-s, -x) means `sshd,git`
-        (#196); MSYS=noglob is added so the runtime does not expand a `*`
-        either way; pipeline input is piped to bash only when there is some,
-        because piping nothing would hand bash an empty stdin instead of the
-        console and break every prompt; JB_CALLER=pwsh tells what runs that
-        it was called from PowerShell, so setup-system's closing advice is
-        "open a new PowerShell window" and never `exec bash -l` (#179); and
-        every variable is put back as it was, even on Ctrl-C. A variable that
-        was absent is REMOVED, not set to $null: pwsh 7 keeps a variable set
-        that way, empty, and the next call would hand bash the previous
-        call's extra arguments. A native call sets $LASTEXITCODE, so jbx's
-        exit status is there to read afterwards.
-
-        The reload marker. As jbx-shell.sh's function does in bash, these
-        export JB_CALLER_APPLIES=1 and JB_RELOAD_MARKER, here a temp file of
-        the call's own; whatever jbx ran may append `path DIR` lines to it
-        (update-path does). Once bash exits, each DIR not yet on $env:PATH
-        is put first on it, and named on stderr. The marker's other lines
-        (profile, bashrc) are bash's and are ignored here.
-
-        PowerShell scripts. A script run in bash cannot change this session,
-        so an installer that must put a tool on its PATH cannot run there.
-        JB_PS1_OUT names a temp file: when jbx resolves SPEC to a PowerShell
-        script (just-runit's "PowerShell scripts" says how), it caches and
-        checks it as any script, writes it there and exits 0 instead of
-        running it. The file holds how many arguments follow SPEC, the URL,
-        then the script. The function then runs it, dot-sourced, with those
-        arguments exactly as typed (taken from $args, so an array stays an
-        array and -Name value binds by name): what it sets in $env: -- PATH
-        included -- or with global: stays in the session. Resolution is
-        bash's alone; this side only reads the file.
-
-        Before it runs, the script is parsed: a parse error, or an `exit`
-        anywhere in it, is refused naming the URL. `exit` in a script block
-        ends the whole session, not the script, so a script for jbx must be
-        safe to `iex` -- it throws on failure, as get-jb.ps1 does. A throw is
-        one error naming the URL, with $LASTEXITCODE 1; otherwise
-        $LASTEXITCODE is 0, or what the script's last native command left.
-    #>
-    param([Parameter(Mandatory)][string]$Bash, [Parameter(Mandatory)][string]$Driver)
-    $b = $Bash -replace "'", "''"
-    $d = $Driver -replace "'", "''"
-    $body = @'
-function global:__NAME__ {
-    $jbOut = [IO.Path]::GetTempFileName()
-    $jbMark = Join-Path ([IO.Path]::GetTempPath()) ('jbx-reload-' + [guid]::NewGuid().ToString('N'))
-    $set = @{ JB_PS_NAME = '__NAME__'; JB_PS_ARGC = [string]$args.Count; JB_CALLER = 'pwsh'
-        JB_PS1_OUT = $jbOut -replace '\\', '/'
-        JB_CALLER_APPLIES = '1'; JB_RELOAD_MARKER = $jbMark -replace '\\', '/'
-        MSYS = ((([string]$env:MSYS) + ' noglob').Trim()) }
-    for ($i = 0; $i -lt $args.Count; $i++) {
-        $v = $args[$i]
-        if ($v -is [array]) { $v = $v -join ',' }
-        $set["JB_PS_ARG$($i + 1)"] = [string]$v
-    }
-    $saved = @{}
-    foreach ($k in $set.Keys) {
-        $saved[$k] = [Environment]::GetEnvironmentVariable($k)
-        [Environment]::SetEnvironmentVariable($k, $set[$k])
-    }
-    $jbText = ''
-    try {
-        if ($MyInvocation.ExpectingInput) { $input | & '__BASH__' -l '__DRIVER__' }
-        else { & '__BASH__' -l '__DRIVER__' }
-    } finally {
-        foreach ($k in $saved.Keys) {
-            if ($null -eq $saved[$k]) { Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue }
-            else { Set-Item -LiteralPath "Env:$k" -Value $saved[$k] }
-        }
-        if ($LASTEXITCODE -eq 0) { $jbText = [IO.File]::ReadAllText($jbOut) }
-        Remove-Item -LiteralPath $jbOut -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $jbMark) {
-            $jbSep = [IO.Path]::PathSeparator
-            foreach ($jbLine in [IO.File]::ReadAllLines($jbMark)) {
-                if ($jbLine -notmatch '^path (.+)$') { continue }
-                $jbDir = $Matches[1].Trim()
-                if (@($env:PATH -split [regex]::Escape($jbSep)) -notcontains $jbDir) {
-                    $env:PATH = $jbDir + $jbSep + $env:PATH
-                    [Console]::Error.WriteLine("__NAME__: applied to this session: PATH+=$jbDir")
-                }
-            }
-            Remove-Item -LiteralPath $jbMark -ErrorAction SilentlyContinue
-        }
-    }
-    if (-not $jbText) { return }
-    $jbHead = $jbText.Split([char[]]@([char]10), 3)
-    $jbUrl = $jbHead[1]
-    $jbBody = $jbHead[2].TrimStart([char]0xFEFF)
-    $jbN = [int]$jbHead[0]
-    $jbArgs = @()
-    if ($jbN -eq 1) { $jbArgs = , $args[$args.Count - 1] }
-    elseif ($jbN -gt 1) { $jbArgs = $args[($args.Count - $jbN)..($args.Count - 1)] }
-    $jbErrors = $null
-    $jbAst = [Management.Automation.Language.Parser]::ParseInput($jbBody, [ref]$null, [ref]$jbErrors)
-    $global:LASTEXITCODE = 1
-    if ($jbErrors.Count -gt 0) { throw "__NAME__: $jbUrl does not parse: $($jbErrors[0])" }
-    if ($jbAst.Find({ param($a) $a -is [Management.Automation.Language.ExitStatementAst] }, $true)) {
-        throw ("__NAME__: $jbUrl calls exit, which would end this PowerShell session; " +
-            'a script jbx runs in the session must throw instead')
-    }
-    $global:LASTEXITCODE = 0
-    try { . ([scriptblock]::Create($jbBody)) @jbArgs }
-    catch {
-        $global:LASTEXITCODE = 1
-        throw "__NAME__: $jbUrl failed: $_"
-    }
-}
-'@
-    $lines = @(
-        '# jbx runs in Git for Windows'' bash, which you never have to open.'
-        '# Written by get-jb.ps1 (https://just-buildit.github.io/get-jb.ps1);'
-        '# re-run it to refresh this block, or delete the block to remove jbx.'
-    )
-    foreach ($name in 'jbx', 'just-runit') {
-        $lines += @(($body.Replace('__NAME__', $name).Replace('__BASH__', $b).Replace(
-                    '__DRIVER__', $d)) -split "`r?`n")
-    }
-    , $lines
 }
 
 function Merge-JbProfileBlock {
@@ -535,11 +347,20 @@ function Read-JbProfile {
         portable way to make a real OneDrive placeholder (#202).
     #>
     param([Parameter(Mandatory)][string]$Path)
-    $utf8 = New-Object System.Text.UTF8Encoding($false)
-    $reader = New-Object System.IO.StreamReader($Path, $utf8, $true)
+    # Strict UTF-8 (throw on a bad byte). A profile with no BOM that is not
+    # valid UTF-8 is ANSI, which Windows PowerShell 5.1's Set-Content
+    # writes; decoding it leniently would turn every accented character
+    # into U+FFFD and the rewrite would corrupt the user's own lines. It is
+    # read as Latin-1 instead, which maps every byte to one char and back,
+    # so what is not ours is written out byte for byte.
+    $strict = New-Object System.Text.UTF8Encoding($false, $true)
+    $reader = New-Object System.IO.StreamReader($Path, $strict, $true)
     try {
         $text = $reader.ReadToEnd()
-        [pscustomobject]@{ Text = $text; Encoding = $reader.CurrentEncoding }
+        return [pscustomobject]@{ Text = $text; Encoding = $reader.CurrentEncoding }
+    } catch [System.Text.DecoderFallbackException] {
+        $latin1 = [Text.Encoding]::GetEncoding(28591)
+        return [pscustomobject]@{ Text = $latin1.GetString([IO.File]::ReadAllBytes($Path)); Encoding = $latin1 }
     } finally { $reader.Dispose() }
 }
 
@@ -622,7 +443,14 @@ function Write-JbProfile {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
     }
-    $lines = Merge-JbProfileBlock -Existing $existing -Body $Body
+    # A hand-edited profile (two blocks, a begin with no end) is refused
+    # like an unreadable one: reported, left alone, the rest of the install
+    # carried on, and the run failed at the end.
+    try {
+        $lines = Merge-JbProfileBlock -Existing $existing -Body $Body
+    } catch {
+        return "skipped $Path -- $($_.Exception.Message)"
+    }
     [IO.File]::WriteAllText($Path, (($lines -join $nl) + $nl), $enc)
 }
 
@@ -690,77 +518,32 @@ function Install-JustBashit {
     Write-JbBanner
     $winget = Find-JbWinget
 
-    # -- bash ---------------------------------------------------------------
-    $bash = Find-JbBash
-    if (-not $bash) {
-        if (-not $winget) {
-            throw ('get-jb.ps1: no Git for Windows bash.exe found, and no winget ' +
-                'to install it with. Install Git for Windows ' +
-                '(https://gitforwindows.org) and re-run.')
-        }
-        Write-Information '  ->  no Git for Windows bash found; installing Git.Git'
-        Install-JbWingetPackage -Winget $winget -Id 'Git.Git'
-        $bash = Find-GitBash
-        if (-not $bash) {
-            throw ('get-jb.ps1: winget ran, but Git for Windows bash.exe is still ' +
-                'not found. Install Git for Windows (https://gitforwindows.org) ' +
-                'and re-run.')
-        }
-    }
-    Write-Information "  ok  bash: $bash"
-
-    # -- uv -----------------------------------------------------------------
-    Add-JbWingetLink
-    $uv = Find-JbUv
-    if ($uv) {
-        Write-Information "  ok  uv: $uv"
+    # -- PowerShell 7 ---------------------------------------------------------
+    # The scripts jbx runs need it. Not fatal when it cannot be had here: jbx
+    # itself works from 5.1, and the error a script gives names the command.
+    $pwsh = Find-JbPwsh
+    if ($pwsh) {
+        Write-Information "  ok  pwsh: $pwsh"
     } elseif ($winget) {
-        Install-JbWingetPackage -Winget $winget -Id 'astral-sh.uv'
-        Add-JbWingetLink
-        $uv = Find-JbUv
-        if ($uv) { Write-Information "  ok  uv: $uv" }
-        else { Write-Warning 'uv was NOT installed; jbx setup-system installs it' }
-    } else {
-        Write-Warning 'no winget, so uv was not installed; jbx setup-system installs it'
-    }
-
-    # -- jbx, through get-jb.sh ------------------------------------------------
-    # The URL travels in the environment so the command line carries no
-    # quote for MSYS to re-parse (see the script's help).
-    #
-    # Git for Windows' curl is Schannel, which refuses the connection when
-    # the CA's revocation endpoints cannot be reached (VPN, proxy, firewall:
-    # "curl: (35) schannel: ... CRYPT_E_NO_REVOCATION_CHECK") where irm, which
-    # fetched this script, soft-fails. So a Schannel curl gets
-    # --ssl-revoke-best-effort: a revoked certificate is still refused. A
-    # one-line copy of pkg.sh's _curl_tls_init, the canonical decision; no
-    # library exists yet, and test/curl-tls.bats holds this line to it. Still
-    # no double quote on the line. The whole line is one quoted argument, so
-    # MSYS globs nothing in it, `[[` included; =~ keeps out a `*` anyway.
-    $urlWasSet = Test-Path Env:JB_GET_JB_URL
-    if (-not $urlWasSet) { $env:JB_GET_JB_URL = $JbDefaultUrl }
-    try {
-        Write-Information "  ->  running $env:JB_GET_JB_URL in bash"
-        & $bash -l -c 'o=; read -r v < <(curl -V 2>/dev/null); [[ $v =~ Schannel ]] && o=--ssl-revoke-best-effort; . <(curl -fsSL $o $JB_GET_JB_URL)'
-        # get-jb.sh is sourced, so its status is that of its last line, not
-        # of the install; whether jbx is there is the answer.
-        & $bash -l -c 'test -x ~/.local/bin/jbx'
-        if ($LASTEXITCODE -ne 0) {
-            throw ("get-jb.ps1: get-jb.sh did not install ~/.local/bin/jbx " +
-                "(from $env:JB_GET_JB_URL); its output above says why.")
+        Install-JbWingetPackage -Winget $winget -Id 'Microsoft.PowerShell'
+        $pwsh = Find-JbPwsh
+        if ($pwsh) {
+            Write-Information "  ok  pwsh: $pwsh"
+        } else {
+            Write-Warning ('PowerShell 7 was installed but is not found yet; open a new ' +
+                'window if jbx then says it needs PowerShell 7')
         }
-    } finally {
-        if (-not $urlWasSet) { Remove-Item Env:JB_GET_JB_URL -ErrorAction SilentlyContinue }
+    } else {
+        Write-Warning ('PowerShell 7 is not installed and there is no winget to install ' +
+            'it with. jbx runs scripts that need it: winget install --id Microsoft.PowerShell -e')
     }
 
-    # -- the driver and the profile ---------------------------------------
-    $driver = Get-JbDriverPath
-    $dir = Split-Path -Parent $driver
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $lf = (Get-JbDriverText) -replace "`r`n", "`n"
-    [IO.File]::WriteAllText($driver, $lf, (New-Object System.Text.UTF8Encoding($false)))
+    # -- just-runit.ps1 ---------------------------------------------------------
+    $runner = Install-JbRunner -Path (Get-JbRunnerPath)
+    Write-Information "  ok  just-runit.ps1: $runner"
 
-    $block = Get-JbProfileBlock -Bash $bash -Driver $driver
+    # -- the profile ------------------------------------------------------------
+    $block = Get-JbProfileBlock -Runner $runner
     $skipped = @(Write-JbProfileAll -Path @(Get-JbProfilePath) -Body $block)
     . ([scriptblock]::Create($block -join "`n"))
 
@@ -773,24 +556,50 @@ function Install-JustBashit {
         if ($resolved -and ($resolved.TrimEnd('\') -ne $local.TrimEnd('\'))) {
             Write-Warning ("Documents is redirected to $resolved, so new PowerShell " +
                 "sessions will not load jbx from $local. Move it back: " +
-                'jbx setup-system -s folders')
+                'jbx setup-system -Steps folders')
         }
     }
+    $policy = $null
     if (Test-JbWindows) {
-        $policy = Get-ExecutionPolicy
+        # Advisory only, so it must never abort the install. Windows
+        # PowerShell 5.1 started from pwsh 7 (as CI does) inherits a
+        # PSModulePath that puts pwsh 7's modules first; Get-ExecutionPolicy
+        # then autoloads pwsh 7's Microsoft.PowerShell.Security, which 5.1
+        # refuses, and the command is "not found".
+        try { $policy = Get-ExecutionPolicy } catch { $policy = $null }
         if ($policy -eq 'Restricted' -or $policy -eq 'AllSigned' -or $policy -eq 'Undefined') {
             Write-Warning ("this PowerShell's execution policy ($policy) will not run " +
-                'your profile, so new sessions will not have jbx. To allow it: ' +
-                'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned')
+                'your profile or just-runit.ps1, so new sessions will not have jbx. ' +
+                'To allow it: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned')
         }
     }
 
-    # -- prove it -----------------------------------------------------------
-    # just-runit, not jbx: the subcommands (version, cache, ...) are the
+    # -- prove it ---------------------------------------------------------------
+    # just-runit, not jbx: the subcommands (--version, cache, ...) are the
     # just-runit name's alone, and this proves the second function too.
-    just-runit --version
+    # Under a policy that blocks scripts the session cannot load the runner
+    # at all and the call throws; the warning above already said why, and
+    # the install is otherwise complete, so say so rather than end on a raw
+    # PSSecurityException.
+    $blocked = $policy -eq 'Restricted' -or $policy -eq 'AllSigned' -or $policy -eq 'Undefined'
+    $global:LASTEXITCODE = 0
+    try {
+        just-runit --version
+    } catch {
+        # PSSecurityException, whatever Get-ExecutionPolicy answered: it is
+        # $null in exactly the case that matters (5.1 started from a parent
+        # whose PSModulePath puts pwsh 7's modules first).
+        $denied = $_.Exception -is [System.Management.Automation.PSSecurityException] -or
+            "$($_.FullyQualifiedErrorId)" -match 'UnauthorizedAccess'
+        if (-not ($blocked -or $denied)) { throw }
+        $shown = if ($policy) { $policy } else { 'unknown' }
+        Write-Warning ("installed, but this session's execution policy ($shown) " +
+            'blocks the runner, so jbx was not tried. Run: ' +
+            'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   then open a new window.')
+        $global:LASTEXITCODE = 0
+    }
     if ($LASTEXITCODE -ne 0) {
-        throw "get-jb.ps1: jbx was installed but did not run (exit $LASTEXITCODE)."
+        throw "get-jb.ps1: just-runit.ps1 was installed but did not run (exit $LASTEXITCODE)."
     }
     if ($skipped.Count -gt 0) {
         throw ("get-jb.ps1: jbx works in this session, but its function was " +
@@ -801,8 +610,8 @@ function Install-JustBashit {
     Write-Information ''
     Write-Information '  just-runit is ready, in this session and in new ones.'
     Write-Information ''
+    Write-Information '  jbx setup-system -DryRun                  see the plan for this machine'
     Write-Information '  jbx setup-system                          set up this machine'
-    Write-Information '  jbx just-bashit:datetime iso-8601-basic   quick test'
     Write-Information ''
 }
 
@@ -814,14 +623,14 @@ try {
     Install-JustBashit
 } finally {
     # `irm | iex` runs in the caller's scope: leave only jbx and just-runit
-    # behind, as get-jb.sh unsets its helpers.
-    foreach ($f in 'Get-JbWingetFlag', 'Test-JbWindows', 'Get-GitBashCandidate',
-        'Find-GitBash', 'Find-JbBash', 'Find-JbWinget', 'Install-JbWingetPackage',
-        'Add-JbWingetLink', 'Find-JbUv', 'Get-JbProfilePath', 'Get-JbDriverPath',
-        'Get-JbDriverText', 'Get-JbProfileBlock', 'Merge-JbProfileBlock',
-        'Read-JbProfile', 'Get-JbUnreadableReason', 'Write-JbProfile',
-        'Write-JbProfileAll', 'Write-JbBanner', 'Install-JustBashit') {
+    # behind.
+    foreach ($f in 'Get-JbWingetFlag', 'Test-JbWindows', 'Find-JbWinget',
+        'Install-JbWingetPackage', 'Find-JbPwsh', 'Get-JbRunnerPath',
+        'Invoke-JbDownload', 'Install-JbRunner', 'Get-JbProfilePath',
+        'Get-JbProfileBlock', 'Merge-JbProfileBlock', 'Read-JbProfile',
+        'Get-JbUnreadableReason', 'Write-JbProfile', 'Write-JbProfileAll',
+        'Write-JbBanner', 'Install-JustBashit') {
         Remove-Item -Path "Function:\$f" -ErrorAction SilentlyContinue
     }
-    Remove-Variable -Name JbBlockBegin, JbBlockEnd, JbDefaultUrl -ErrorAction SilentlyContinue
+    Remove-Variable -Name JbBlockBegin, JbBlockEnd, JbDefaultBase -ErrorAction SilentlyContinue
 }

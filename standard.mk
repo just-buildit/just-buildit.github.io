@@ -691,7 +691,14 @@ trap 'exit 1' HUP INT TERM
 hook_path any
 dir=$${h%/*}
 mkdir -p "$$dir" 2>/dev/null
-tmpd=$$(mktemp -d "$$dir/.std-setup.XXXXXX" 2>/dev/null) ||
+# The scratch directory is named by the pid, which no live setup shares; one
+# that exists is a killed setup's whose pid came round again. (Not mktemp: it
+# must sit in the hooks directory, for the links and the one rename, and
+# _STD_TMPDIR makes its directory under $$TMPDIR.)
+tmpd=$$dir/.std-setup.$$$$
+[ ! -d "$$tmpd" ] || clear_scratch "$$tmpd"
+mkdir "$$tmpd" 2>/dev/null || tmpd=
+[ -n "$$tmpd" ] ||
     fail "cannot use $$dir as the hooks directory: it cannot be made or written (core.hooksPath?)"
 printf '%s\n' "$$$$" > "$$tmpd/pid"
 printf '#!/bin/sh\nexit 0\n' > "$$tmpd/probe" && chmod +x "$$tmpd/probe" &&

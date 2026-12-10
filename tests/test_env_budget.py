@@ -103,7 +103,7 @@ class EveryRecipeEnvironment(unittest.TestCase):
         """The #257 shape: `export _STD_GIT_HOOK` at file scope."""
         text = STD.read_text("utf-8")
         old = (
-            ".std-install-hooks: export _STD_GIT_HOOK = "
+            "setup .std-lint-hook: export _STD_GIT_HOOK = "
             "$(_STD_GIT_HOOK_TEXT)\n"
         )
         self.assertEqual(text.count(old), 1, "the fix moved; update this")

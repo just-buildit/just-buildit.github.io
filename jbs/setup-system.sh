@@ -67,7 +67,8 @@ read -r -d '' HELP <<-'EOF' || true
 	  gh      Install the GitHub CLI from its release on GitHub, pinned and
 	          SHA-256-verified against a digest pinned in this script, into
 	          ~/.local/bin, when no gh is on PATH.
-	          Native Windows gets gh from winget in deps instead.
+	          Native Windows is setup-system.ps1, which has no gh step: gh
+	          is in its baseline winget list.
 	  certs   WSL only, and only when asked for (-s certs): install
 	          Windows' trusted root certificates into the distro trust
 	          store beside its Mozilla bundle, one file per root, and
@@ -839,7 +840,7 @@ step_gh() {
 	fi
 	_pwsh_uname_init
 	if _on_native_windows; then
-		_result "gh:      skipped (winget installs it in deps)"
+		_result "gh:      skipped (native Windows: setup-system.ps1 has no gh step; gh is in its baseline winget list)"
 		return 0
 	fi
 	if ! _gh_asset >/dev/null; then

@@ -220,15 +220,12 @@ function Move-JbFolderContent {
 function Get-JbJbxBlock {
     <#
     .SYNOPSIS
-        The jbx profile block get-jb.ps1 writes, for this machine's bash and
-        driver; nothing when get-jb.ps1 has not installed jbx for
-        PowerShell here (no driver), or there is no bash.
+        The jbx profile block get-jb.ps1 writes; nothing when get-jb.ps1 has
+        not installed just-runit.ps1 for PowerShell here.
     #>
-    $driver = Get-JbDriverPath
-    if (-not (Test-Path -LiteralPath $driver)) { return }
-    $bash = Find-JbBash
-    if (-not $bash) { return }
-    Get-JbProfileBlock -Bash $bash -Driver $driver
+    $runner = Get-JbRunnerPath
+    if (-not (Test-Path -LiteralPath $runner)) { return }
+    Get-JbProfileBlock -Runner $runner
 }
 
 

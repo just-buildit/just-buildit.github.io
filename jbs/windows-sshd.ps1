@@ -931,6 +931,9 @@ if ($GitHubUser) { Register-KeyRefreshTask -Source $PSCommandPath -GitHubUser $G
 # -- 4. key-only authentication, validated before it goes live --------------
 $before = @(Get-Content -LiteralPath $config)
 $after = Edit-SshdOption -Lines $before -Name PasswordAuthentication -Value no
+# keyboard-interactive can be a password prompt on Windows OpenSSH, so
+# "key-only" has to turn it off too.
+$after = Edit-SshdOption -Lines $after -Name KbdInteractiveAuthentication -Value no
 $after = Edit-SshdOption -Lines $after -Name PubkeyAuthentication -Value yes
 if (Compare-Object $before $after -SyncWindow 0) {
     Copy-Item -LiteralPath $config -Destination "$config.bak" -Force

@@ -10,28 +10,24 @@
 #   bash      ~/.bashrc                                                      #
 #   zsh       ~/.zshrc, when zsh is installed or ~/.zshrc exists, and always #
 #             on macOS, where zsh is the login shell and reads no ~/.bashrc  #
-#   Windows   the USER Path in the registry (Git Bash, MSYS2, Cygwin; and    #
-#             from PowerShell, whose jbx function runs this in Git Bash)     #
+#                                                                            #
+# (Native Windows is update-path.ps1, which edits the USER Path in the      #
+# registry; there is no bash there.)                                         #
 #                                                                            #
 # An rc file is left alone when it already has an uncommented line naming   #
 # .local/bin, or sources just-bashit's own bashrc.sh or profile.sh (which    #
 # put it on PATH): a user's own line is never rewritten. Otherwise a marked  #
-# block is appended, and a later run finds it and changes nothing. The       #
-# Windows entry is added only when no entry of the user Path already         #
-# expands to that directory; every other entry, and the value's type         #
-# (REG_EXPAND_SZ keeps its %VARS% unexpanded), is kept as it was.            #
+# block is appended, and a later run finds it and changes nothing.           #
 #                                                                            #
-# Run through the jbx function (jbx-shell.sh, or get-jb.ps1's in            #
-# PowerShell), the calling shell gets the directory too, at once: the        #
-# function exports JB_RELOAD_MARKER, and this appends `path DIR` there.      #
+# Run through the jbx function (jbx-shell.sh), the calling shell gets the    #
+# directory too, at once: the function exports JB_RELOAD_MARKER, and this    #
+# appends `path DIR` there.                                                  #
 #                                                                            #
 # Prints one line per place: what it wrote there, or why it wrote nothing.   #
 #                                                                            #
 # Environment:                                                               #
 #   JB_UPDATE_PATH_DIR  the directory (default ~/.local/bin; tests)          #
 #   JB_UNAME_S          what `uname -s` says (tests)                         #
-#   JB_WIN_ENV_KEY      the registry key holding the user Path (default      #
-#                       HKCU:\Environment; tests point it at a scratch key)  #
 #                                                                            #
 # Example:                                                                   #
 #   jbx update-path                                                          #
@@ -39,11 +35,6 @@
 # shellcheck disable=SC2016  # rc-file and PowerShell text: their $, not ours
 set -euo pipefail
 IFS=$'\n\t'
-
-_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# _powershell_bin: the one way just-bashit finds Windows PowerShell.
-# shellcheck source=pkg.sh
-source "${_SCRIPT_DIR}/pkg.sh"
 
 _UP_DIR="${JB_UPDATE_PATH_DIR:-${HOME}/.local/bin}"
 _UP_BEGIN='# >>> just-bashit update-path >>>'
@@ -111,70 +102,6 @@ _up_rc() {
 	_up_block | sed 's/^/    /'
 }
 
-# The PowerShell half of _up_windows: prints "present" or "added".
-_UP_PS='
-$ErrorActionPreference = "Stop"
-$key = $env:JB_UP_KEY
-$want = $env:JB_UP_WIN.TrimEnd([char]92)
-if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
-$k = Get-Item -LiteralPath $key
-$raw = [string]$k.GetValue("Path", "", "DoNotExpandEnvironmentNames")
-$kind = "ExpandString"
-if ($k.GetValueNames() -contains "Path") { $kind = [string]$k.GetValueKind("Path") }
-$found = $false
-foreach ($e in ($raw -split ";")) {
-    $x = [Environment]::ExpandEnvironmentVariables($e).TrimEnd([char]92)
-    if ($x -and $x -eq $want) { $found = $true }
-}
-if ($found) { "present" } else {
-    $old = $raw.TrimEnd(";")
-    $new = if ($old) { $old + ";" + $want } else { $want }
-    New-ItemProperty -LiteralPath $key -Name Path -Value $new -PropertyType $kind -Force | Out-Null
-    if (-not $env:JB_WIN_ENV_KEY) {
-        # Tell running programs (Explorer, so new windows) the environment changed.
-        $sig = "[DllImport(""user32.dll"", CharSet = CharSet.Auto)] public static extern IntPtr " +
-            "SendMessageTimeout(IntPtr h, uint m, UIntPtr w, string l, uint f, uint t, out UIntPtr r);"
-        $t = Add-Type -MemberDefinition $sig -Name JbSettingChange -Namespace JustBashit -PassThru
-        $r = [UIntPtr]::Zero
-        [void]$t::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 5000, [ref]$r)
-    }
-    "added"
-}
-'
-
-# _up_windows -- add the directory to the Windows USER Path in the registry,
-# once. Native Windows shells only: under WSL ~/.local/bin is a Linux path.
-_up_windows() {
-	local ps win out
-	case "${JB_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}" in
-	MINGW* | MSYS* | CYGWIN*) ;;
-	*) return 0 ;;
-	esac
-	if ! ps="$(_powershell_bin)" || ! command -v cygpath >/dev/null 2>&1; then
-		_up_say "Windows user Path: no powershell.exe or cygpath here -- unchanged"
-		return 0
-	fi
-	win="$(cygpath -w "${_UP_DIR}")"
-	# The script and its values cross in the environment, not on the command
-	# line, which the MSYS runtime would re-quote. The value is read and
-	# written unexpanded, with its type kept: SetEnvironmentVariable would
-	# expand every %VAR% in it for good and write REG_SZ.
-	out="$(JB_UP_PS="${_UP_PS}" JB_UP_WIN="${win}" \
-		JB_UP_KEY="${JB_WIN_ENV_KEY:-HKCU:\\Environment}" \
-		"${ps}" -NoProfile -NonInteractive -Command 'Invoke-Expression $env:JB_UP_PS' 2>&1 | tr -d '\r')" || {
-		_up_say "Windows user Path: could not be updated (${out//$'\n'/ })"
-		return 1
-	}
-	case "${out}" in
-	*present) _up_say "Windows user Path: already has ${win} -- unchanged" ;;
-	*added) _up_say "Windows user Path: appended ${win} (new windows see it)" ;;
-	*)
-		_up_say "Windows user Path: unexpected answer (${out//$'\n'/ })"
-		return 1
-		;;
-	esac
-}
-
 # _up_this_shell -- the directory on the calling shell's PATH now, through
 # the jbx function's reload marker, when there is one to write.
 _up_this_shell() {
@@ -197,7 +124,6 @@ _up_main() {
 	if [[ ${os} == Darwin || -f "${HOME}/.zshrc" ]] || command -v zsh >/dev/null 2>&1; then
 		_up_rc "${HOME}/.zshrc"
 	fi
-	_up_windows || rc=1
 	_up_this_shell
 	return "${rc}"
 }

@@ -49,7 +49,7 @@ _NS_CMD=0
 # _ns_parse -- the namespaces file as rows of exactly "NAME BASE", one per
 # line. The file is hand-editable, so a row is read the way a person writes
 # it: fields split on any whitespace (leading spaces, a tab), and a trailing
-# CR dropped (Notepad under Git Bash), or it would end up in every URL. A row
+# CR dropped (a file saved by Windows Notepad), or it would end up in every URL. A row
 # whose second field is not a single https:// URL is skipped with a warning
 # naming the file and line, rather than resolved into a broken fetch.
 # Comments and blank lines are skipped.
@@ -252,12 +252,9 @@ _secret_conf() {
 # may write; 077: anyone else may read); FIX is the mode the message tells
 # them to set. A symlink (a stow-style dotfile) is judged by its target:
 # -O follows it, and so does stat -L, or a 600 file behind a 777 link
-# was refused. Skipped on MSYS2 and Cygwin, where NTFS has no Unix modes
-# for this to read (the windows runner reports 644 after chmod 600) and
-# ownership is not a uid.
+# was refused.
 _secret_private() {
 	local path="$1" mask="$2" what="$3" fix="$4" mode
-	case "${OSTYPE:-}" in msys* | cygwin*) return 0 ;; esac
 	[[ -O ${path} ]] ||
 		_secret_err "${path} is not owned by you; nothing in it is trusted: replace it with your own, mode ${fix}"
 	mode="$(stat -L -c %a "${path}" 2>/dev/null || stat -L -f %Lp "${path}")"
@@ -268,9 +265,9 @@ _secret_private() {
 }
 
 # _secret_abs PATH -- PATH is absolute (after the config's ~/ expansion):
-# /..., or a Windows drive path on MSYS2. A relative one would be read from
+# /... . A relative one would be read from
 # whatever directory jbx runs in, so it is never taken as a file.
-_secret_abs() { [[ $1 == /* || $1 =~ ^[A-Za-z]:[\\/] ]]; }
+_secret_abs() { [[ $1 == /* ]]; }
 
 # _secret_need BACKEND -- the backend's tool is installed, or one error line
 # saying what to install.
@@ -2771,10 +2768,9 @@ _run_python() {
 
 	if ! command -v uv >/dev/null 2>&1; then
 		_log "uv not found — installing via just-bashit:pkg install-uv"
-		# The one uv installer get-jb.sh and setup-system share: winget on
-		# Windows, which picks the machine's native build even from an
-		# emulated x64 shell, astral's install.sh elsewhere (#171). It
-		# prints the directory uv is in, put first on PATH for this run.
+		# The one uv installer get-jb.sh and setup-system share: astral's
+		# install.sh. It prints the directory uv is in, put first on PATH
+		# for this run.
 		# -n reaches the nested run too, so nothing it fetches is cached.
 		local nested=() uv_dir=""
 		[[ ${OPT_NO_CACHE} -eq 1 ]] && nested=(-n)

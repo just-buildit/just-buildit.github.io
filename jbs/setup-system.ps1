@@ -128,9 +128,8 @@ $StepsNotHere = @{
 $PwshVersion = '7.6.6'
 
 # Winget ids the deps step installs before anything a bootstrap.toml adds.
-# Held equal to setup-system.sh's [baseline.winget] packages by a test: that
-# table is the other reader, and until the bash side drops its Windows half
-# (Phase 3) there are two spellings of one list.
+# The one declaration of the Windows baseline: setup-system.sh has no
+# [baseline.winget] table (a test holds it to that).
 $BaselineToml = @'
 [baseline.winget]
 packages = ["Kitware.CMake", "Git.Git", "Microsoft.PowerShell", "GitHub.cli", "Microsoft.VisualStudio.BuildTools", "FiloSottile.age"]
@@ -703,7 +702,7 @@ function Invoke-ClaudeStep {
         Write-Warn "winget did not install $id; falling back to install.ps1"
     }
     if ($DryRun) {
-        Write-Info 'would run: irm https://claude.ai/install.ps1 | iex'
+        Write-Info 'would run: irm https://claude.ai/install.ps1 | iex, with PROCESSOR_ARCHITECTURE set to the machine arch'
         Add-Result 'claude:  ok (dry run)'
         return
     }
@@ -714,7 +713,14 @@ function Invoke-ClaudeStep {
         $installer = Join-Path ([IO.Path]::GetTempPath()) "claude-install-$PID.ps1"
         try {
             Invoke-WebRequest 'https://claude.ai/install.ps1' -OutFile $installer
-            & (Get-PwshExe) -NoProfile -ExecutionPolicy Bypass -File $installer
+            # install.ps1 picks its build from $env:PROCESSOR_ARCHITECTURE
+            # alone, and an x64 pwsh emulated on ARM64 reports AMD64 there.
+            # The child sets it to the MACHINE's value (Get-MachineArch reads
+            # a registry value emulation does not virtualise) for itself only.
+            $lib = (Join-Path $PSScriptRoot 'windows-sshd.ps1').Replace("'", "''")
+            $file = $installer.Replace("'", "''")
+            $child = ". '$lib'; `$env:PROCESSOR_ARCHITECTURE = @{ arm64 = 'ARM64'; x64 = 'AMD64' }[(Get-MachineArch)]; `$global:LASTEXITCODE = 0; & '$file'; exit `$global:LASTEXITCODE"
+            & (Get-PwshExe) -NoProfile -ExecutionPolicy Bypass -Command $child
             if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited $LASTEXITCODE" }
         } finally {
             Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue

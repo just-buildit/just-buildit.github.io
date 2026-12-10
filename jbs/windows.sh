@@ -143,7 +143,7 @@ unset _win_key
 # elevated session: its token carries S-1-16-12288, the High Mandatory Level
 # SID. The ONE check: win-admin-channel asks it of the far end, win-elevated
 # of this process. whoami.exe is named by its full path, in single quotes:
-# a powershell.exe started from Git Bash inherits Git's PATH, whose
+# a powershell.exe started from a POSIX shell on Windows inherits its PATH, whose
 # usr\bin\whoami.exe refuses /groups, so a bare `whoami` read False in an
 # elevated shell as well (measured 2026-10-31, ARM64 host, Git for Windows).
 WIN_ELEVATED_PS="[bool](& (Join-Path \$env:SystemRoot 'System32\\whoami.exe') /groups | Select-String 'S-1-16-12288')"
@@ -167,8 +167,7 @@ win-elevated() {
 	ps="$(win-exe powershell.exe)" || return 1
 	out="$( (
 		cd /mnt/c 2>/dev/null || true
-		MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 \
-			"${ps}" -NoProfile -NonInteractive -Command "${WIN_ELEVATED_PS}" \
+		"${ps}" -NoProfile -NonInteractive -Command "${WIN_ELEVATED_PS}" \
 			2>/dev/null
 	) | tr -d '\r\n')" || return 1
 	[[ ${out} == True ]]

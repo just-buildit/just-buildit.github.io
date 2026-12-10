@@ -28,7 +28,7 @@
 # fails on a _do_install arm this array omits. toml_discover_groups's own
 # help below is prose about this array and is not gated.
 # ---------------------------------------------------------------------------
-TOML_KNOWN_PMS=(apt pacman brew dnf zypper apk msys2 winget)
+TOML_KNOWN_PMS=(apt pacman brew dnf zypper apk winget)
 
 # ---------------------------------------------------------------------------
 # toml_strings
@@ -126,7 +126,7 @@ toml_get_array() {
 	while IFS= read -r line; do
 		# A TOML file checked out on Windows has CRLF endings, and `read`
 		# strips only the newline. The section test below is an exact string
-		# compare, so a trailing CR made "[dev.msys2]" match nothing and this
+		# compare, so a trailing CR made "[dev.apt]" match nothing and this
 		# function returned success with no output — a file that parsed to
 		# silence rather than to an error.
 		line="${line%$'\r'}"
@@ -310,7 +310,7 @@ toml_discover_groups() {
 		Arguments:
 		  PM ...  Optional list of package manager names to recognise.
 		          Defaults to TOML_KNOWN_PMS: apt pacman brew dnf zypper
-		          apk msys2 winget.
+		          apk winget.
 
 		Examples:
 		  cat deps.toml | toml_discover_groups

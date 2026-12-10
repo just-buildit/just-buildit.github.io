@@ -210,7 +210,6 @@ class SetupTakesTurns(_Locked):
         self.assertIn(str(holder.pid), r.stderr)
         self.assertEqual(self.lock().read_text(), record)
 
-    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "needs /proc")
     def test_a_recycled_pid_is_not_a_live_holder(self):
         self.setup_in(self.main)
         holder = subprocess.Popen(["sleep", "600"])
@@ -284,7 +283,6 @@ class SetupTakesTurns(_Locked):
         p.wait()
         self.assertTrue(done, "a live holder's lock was not broken")
 
-    @unittest.skipUnless(os.path.exists("/proc/self/stat"), "needs /proc")
     def test_trusting_the_pid_alone_is_caught(self):
         self.use(_line(*SABOTAGES["trusts_the_pid_alone"]))
         self.setup_in(self.main)
@@ -482,7 +480,6 @@ class HooksPathGitCannotRun(_Locked):
         (self.main / "afile").write_text("x")
         self.refuse(str(self.main / "afile" / "hooks"), "hooks directory")
 
-    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_a_directory_that_cannot_be_written(self):
         d = self.tmp / "ro"
         d.mkdir()
@@ -497,35 +494,41 @@ class HooksPathGitCannotRun(_Locked):
         self.assertTrue((self.main / "x=y" / "pre-commit").exists())
 
     def noexec(self, std: "str | None" = None):
-        """setup run where the hooks directory's mount forbids execution
-        (a private mount namespace: no privilege needed), or None."""
+        """setup run where the hooks directory cannot run a program.
+
+        In a private mount namespace (no privilege needed) the directory is
+        a noexec tmpfs, as it really is on such a mount. Where the namespace
+        cannot be made (a locked-down CI runner), a `chmod` that leaves the
+        probe unexecutable stands in: the exec fails the same way.
+        """
         if std is not None:
             self.use(std)
         d = self.tmp / "noexec"
         d.mkdir(exist_ok=True)
         _git(self.main, "config", "core.hooksPath", str(d), env=self.env)
-        try:
-            return subprocess.run(
-                ["unshare", "-Urm", "sh", "-c",
-                 'mount -t tmpfs -o noexec tmpfs "$0" && exec make -s '
-                 '--no-print-directory -C "$1" setup', str(d),
-                 str(self.main)],
-                env=self.env, capture_output=True, text=True, timeout=30,
-                stdin=subprocess.DEVNULL)
-        except FileNotFoundError:
-            return None
+        r = subprocess.run(
+            ["unshare", "-Urm", "sh", "-c",
+             'mount -t tmpfs -o noexec tmpfs "$0" && exec make -s '
+             '--no-print-directory -C "$1" setup', str(d), str(self.main)],
+            env=self.env, capture_output=True, text=True, timeout=30,
+            stdin=subprocess.DEVNULL)
+        if not r.stderr.startswith("unshare:"):
+            return r
+        d = self.tmp / "nochmod"
+        d.mkdir(exist_ok=True)
+        c = d / "chmod"
+        c.write_text('#!/bin/sh\ncase "$*" in */probe*) exit 0 ;; esac\n'
+                     'exec ' + shutil.which("chmod") + ' "$@"\n')
+        c.chmod(0o755)
+        return self.run_setup(path=str(d))
 
     def test_a_mount_that_forbids_execution(self):
         r = self.noexec()
-        if r is None or "mount" in r.stderr and "permitted" in r.stderr:
-            self.skipTest("no private mount namespace here")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("forbids execution", r.stderr)
 
     def test_not_probing_execution_is_caught(self):
         r = self.noexec(_line(*SABOTAGES["no_exec_probe"]))
-        if r is None or "mount" in r.stderr and "permitted" in r.stderr:
-            self.skipTest("no private mount namespace here")
         self.assertNotIn("forbids execution", r.stderr)
 
     def test_not_checking_the_directory_is_caught(self):

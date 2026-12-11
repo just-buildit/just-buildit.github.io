@@ -68,6 +68,17 @@ Describe 'msvc-env.ps1 guards' {
         }
     }
 
+    It 'refuses a vcvarsall that exits 1 but sets MSVCENV_RC=0' {
+        # The marker is the FIRST MSVCENV_RC line; `set` prints a variable of
+        # the same name after it, and that must not overwrite the exit code.
+        $r = & $script:Invoke (
+            "@set VSCMD_ARG_TGT_ARCH=x64`r`n@set MSVCENV_RC=0`r`n@exit /b 1")
+        if ($r.Rc -eq 0) { throw "accepted: $($r.Out)" }
+        if ($r.Out -notmatch 'vcvarsall\.bat x64 failed') {
+            throw "wrong refusal: $($r.Out)"
+        }
+    }
+
     It 'refuses a vcvarsall that exits 0 with the wrong arch' {
         # Only the arch readback can refuse this one.
         $r = & $script:Invoke "@set VSCMD_ARG_TGT_ARCH=x86`r`n@set MSVCTEST_FOO=1"

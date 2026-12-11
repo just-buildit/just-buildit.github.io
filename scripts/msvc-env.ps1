@@ -97,7 +97,11 @@ try {
     # and the arch readback below each refuse on their own.
     $rc = $null
     $afterLines = foreach ($line in (& cmd.exe /d /c $afterBat)) {
-        if ($line -match '^MSVCENV_RC=(\d+)$') { $rc = [int]$Matches[1] }
+        # The FIRST marker only: `set` prints after it, so an environment
+        # variable named MSVCENV_RC would otherwise overwrite the real one.
+        if ($null -eq $rc -and $line -match '^MSVCENV_RC=(\d+)$') {
+            $rc = [int]$Matches[1]
+        }
         else { $line }
     }
     if ($rc -ne 0) { Stop-MsvcEnv "vcvarsall.bat $Arch failed" }

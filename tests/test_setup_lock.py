@@ -45,8 +45,8 @@ SABOTAGES = {
         "unset MFLAGS GNUMAKEFLAGS MAKEOVERRIDES\n",
     ),
     "no_lock": (
-        'if ln "$$tmpd/rec" "$$lock" 2>/dev/null; then break; fi',
-        'if true; then break; fi',
+        'if ln "$$tmpd/rec" "$$lock" 2>/dev/null; then\n',
+        'if true; then\n            break\n',
     ),
     "breaks_a_live_lock": (
         '        if live "$$cur"; then\n            waited=',
@@ -75,7 +75,8 @@ SABOTAGES = {
         '    clear_scratch "$$d"\ndone', '    true\ndone',
     ),
     "clears_live_scratch": (
-        '[ -n "$$p" ] && ! alive "$$p" || continue', "[ -n \"$$p\" ] || continue",
+        '[ -n "$$p" ] && ! alive "$$p" || continue',
+        '[ -n "$$p" ] || continue',
     ),
     "no_owns_before_moves": (
         'owns || fail "$$lock is no longer this setup\'s; nothing was '

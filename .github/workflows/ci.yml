@@ -1442,6 +1442,9 @@ jobs:
             Write-Output "::error::msvc-env.ps1 accepted an arch vcvarsall rejects"
             exit 1
           }
+          # The step exits with the last native exit code, which is the
+          # refusal's 1: that is the expected result, not a failure.
+          exit 0
       - name: MSVC developer environment (x64)
         run: |
           scripts/msvc-env.ps1 x64

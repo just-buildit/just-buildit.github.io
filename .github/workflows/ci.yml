@@ -1434,6 +1434,9 @@ jobs:
           }
       - name: A bad arch is refused
         run: |
+          # The step's wrapper stops on any stderr line; the refusal is on
+          # stderr by design, so only the exit code is read here.
+          $ErrorActionPreference = 'Continue'
           pwsh -NoProfile -File scripts/msvc-env.ps1 no-such-arch *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Output "::error::msvc-env.ps1 accepted an arch vcvarsall rejects"

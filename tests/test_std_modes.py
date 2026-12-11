@@ -1,0 +1,179 @@
+"""The executable bit of a vendored file follows its content (#289).
+
+``standard-update`` fetches each vendored file with an HTTP GET from Pages,
+which carries bytes and no modes. So the mode cannot be copied from
+canonical; it is derived from the one thing both ends hold, the content: a
+file that starts with ``#!`` is executable, any other is not.
+
+* ``standard-check`` fails when a vendored file's mode disagrees with its
+  first two bytes, names the file, and names the fix.
+* ``standard-update`` sets the mode, including for a file whose bytes already
+  match, and records it in the git index (a Windows checkout may run with
+  ``core.fileMode=false``, so the filesystem is not the record).
+* Canonical holds itself to the same rule: every file tracked here starts
+  with ``#!`` exactly when git holds it as 100755.
+
+The mode is read from the index (``git ls-files -s``), never from the
+filesystem, for the same reason. Stdlib only; needs GNU make and git.
+"""
+
+from __future__ import annotations
+
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STD = ROOT / "standard.mk"
+
+
+def _force_remove(func, path, _exc) -> None:  # type: ignore[no-untyped-def]
+    """Delete a read-only file: git's objects are, and Windows refuses them."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def index_modes(repo: pathlib.Path) -> dict[str, str]:
+    """Map each tracked path to its git mode, read from the index."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-s"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    modes = {}
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        modes[path] = meta.split()[0]
+    return modes
+
+
+class AdopterModes(unittest.TestCase):
+    """Run the gates in a git repo against a hermetic ``file://`` canonical."""
+
+    SCRIPT = "#!/bin/sh\necho hi\n"
+    DATA = "just data\n"
+
+    def setUp(self) -> None:
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, onerror=_force_remove)
+        canon = self.tmp / "canon"
+        self.app = self.tmp / "app"
+        canon.mkdir()
+        self.app.mkdir()
+        shutil.copy(STD, canon / "standard.mk")
+        shutil.copy(STD, self.app / "standard.mk")
+        (canon / "tool.sh").write_text(self.SCRIPT)
+        (canon / "plain.txt").write_text(self.DATA)
+        (self.app / "tool.sh").write_text(self.SCRIPT)
+        (self.app / "plain.txt").write_text(self.DATA)
+        (self.app / "Makefile").write_text(
+            "TEST_CMD = @echo test\n"
+            "TEST_FAST_CMD = @echo test-fast\n"
+            "CLEAN_PATHS = dist/\n"
+            f"STANDARD_URL = file://{canon}/standard.mk\n"
+            "override VENDORED_FILES = tool.sh plain.txt\n"
+            "include standard.mk\n"
+        )
+        self.git("init", "-q")
+        self.git("add", "-A")
+        # Start from the right modes; each test breaks one on purpose.
+        self.git("update-index", "--chmod=+x", "tool.sh")
+        self.assertEqual(self.modes()["tool.sh"], "100755")
+        self.assertEqual(self.modes()["plain.txt"], "100644")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(self.app), *args], check=True, timeout=60
+        )
+
+    def modes(self) -> dict[str, str]:
+        return index_modes(self.app)
+
+    def make(self, target: str) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
+        return subprocess.run(
+            ["make", "-s", "--no-print-directory", "-C", str(self.app),
+             target],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def test_right_modes_pass(self) -> None:
+        # The control: a red run below is the mode and nothing else.
+        r = self.make("standard-check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_shebang_at_644_fails_the_check(self) -> None:
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        r = self.make("standard-check")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("tool.sh starts with #! but is not executable", out)
+        self.assertIn("make standard-update", out)
+
+    def test_no_shebang_at_755_fails_the_check(self) -> None:
+        self.git("update-index", "--chmod=+x", "plain.txt")
+        r = self.make("standard-check")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        self.assertIn("plain.txt has no #! but is executable", out)
+        self.assertIn("make standard-update", out)
+
+    def test_the_check_reads_the_index_not_the_filesystem(self) -> None:
+        # core.fileMode=false is what a Windows checkout may run with: the
+        # filesystem bit is then noise, and the index is the record.
+        self.git("config", "core.fileMode", "false")
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        (self.app / "tool.sh").chmod(0o755)
+        r = self.make("standard-check")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("tool.sh starts with #!", r.stdout + r.stderr)
+
+    def test_update_fixes_both_with_the_bytes_already_matching(self) -> None:
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        self.git("update-index", "--chmod=+x", "plain.txt")
+        r = self.make("standard-update")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.modes()["tool.sh"], "100755")
+        self.assertEqual(self.modes()["plain.txt"], "100644")
+        r = self.make("standard-check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class CanonicalModes(unittest.TestCase):
+    """Canonical's own files follow the same rule, so the source cannot drift."""
+
+    def test_every_tracked_file_mode_follows_its_shebang(self) -> None:
+        bad = []
+        n = 0
+        for path, mode in index_modes(ROOT).items():
+            if mode not in ("100644", "100755"):
+                continue  # a symlink or a submodule has no mode to check
+            n += 1
+            with open(ROOT / path, "rb") as fh:
+                shebang = fh.read(2) == b"#!"
+            if shebang != (mode == "100755"):
+                bad.append(
+                    f"{path}: {mode}, "
+                    + ("starts with #!" if shebang else "has no #!")
+                )
+        # A loop over nothing passes silently, which would make this test a
+        # description of a check rather than a check.
+        self.assertGreater(n, 0, "the index listed no files")
+        self.assertEqual(
+            bad,
+            [],
+            "mode disagrees with content; fix with "
+            "`git update-index --chmod=+x|-x <path>`:\n" + "\n".join(bad),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

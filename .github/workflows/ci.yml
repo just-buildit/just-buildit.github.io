@@ -1442,8 +1442,8 @@ jobs:
       - name: Each guard refuses on its own (stub vcvarsall, Pester)
         run: |
           $r = Invoke-Pester -Path tests/msvc-env.Tests.ps1 -PassThru
-          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 5) {
-            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 5"
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 6) {
+            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 6"
             exit 1
           }
       - name: A bad arch is refused

@@ -46,6 +46,9 @@ class MissingTmpdir(unittest.TestCase):
         shutil.copy(STD, self.app / "standard.mk")
         (canon / "get-jb.sh").write_text("#!/bin/sh\necho jb\n")
         (self.app / "get-jb.sh").write_text("#!/bin/sh\necho jb\n")
+        # The mode follows the #! (#289): a script that starts with one must
+        # be executable for standard-check to pass.
+        (self.app / "get-jb.sh").chmod(0o755)
         # `override` makes the list exactly this one file: standard.mk adds
         # the scripts every repo vendors, which this canonical does not hold.
         (self.app / "Makefile").write_text(

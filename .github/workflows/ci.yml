@@ -661,6 +661,9 @@ jobs:
           # here, not what is on it.
           curl -fsSL https://just-buildit.github.io/standard.mk -o "$tmp/canonical.mk"
           curl -fsSL https://just-buildit.github.io/get-jb.sh   -o "$tmp/get-jb.sh"
+          # A fetch carries bytes, not modes; get-jb.sh starts with #!, so the
+          # mode check (#289) wants it executable, as `standard-update` sets it.
+          chmod +x "$tmp/get-jb.sh"
           cat > "$tmp/Makefile" <<'EOF'
           TEST_CMD = @echo test
           TEST_FAST_CMD = @echo test-fast

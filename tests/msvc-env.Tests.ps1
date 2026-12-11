@@ -103,10 +103,26 @@ Describe 'msvc-env.ps1 guards' {
     It 'accepts <alias>, which vcvarsall reports as x64' -TestCases @(
         @{ alias = 'x86_amd64' }
         @{ alias = 'amd64' }
+        @{ alias = 'arm64_amd64' }
     ) {
         param($alias)
         $r = & $script:Invoke '@set VSCMD_ARG_TGT_ARCH=x64' $alias
         if ($r.Rc -ne 0) { throw "exit $($r.Rc): $($r.Out)" }
+    }
+
+    # The alias is amd64 and nothing else: an arch whose target is not x64
+    # must still be refused when vcvarsall reports x64, or the readback
+    # guard has been widened into one that accepts a wrong arch.
+    It 'refuses <arch> when vcvarsall reports x64' -TestCases @(
+        @{ arch = 'x86' }
+        @{ arch = 'arm64' }
+    ) {
+        param($arch)
+        $r = & $script:Invoke '@set VSCMD_ARG_TGT_ARCH=x64' $arch
+        if ($r.Rc -eq 0) { throw "accepted $arch with x64: $($r.Out)" }
+        if ($r.Out -notmatch "set target arch 'x64'") {
+            throw "wrong refusal: $($r.Out)"
+        }
     }
 
     It 'succeeds when the session already has the wanted arch' {

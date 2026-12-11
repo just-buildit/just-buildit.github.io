@@ -432,10 +432,14 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 # recycled: the start time differs); the next setup takes the number above
 # it, so there is no moment at which it could remove a live holder's lock,
 # and a live holder's lock makes the next setup wait, then fail naming it.
-# A setup removes only what it made in the same run: its own record, only
-# while the file still holds its own record (existence is not ownership),
-# the dead holders' records below it, and its own scratch directory (and
-# those of dead setups). LIMIT: an older installer does not take the lock;
+# After linking, a setup looks again: if a higher number has appeared since
+# its scan, its own is not the top, so it gives it up and retries.
+# A setup removes only its own lock record (and only while the file still
+# holds its own record: existence is not ownership) and its own scratch
+# directory, plus two kinds of leftovers judged by pid liveness: the lock
+# records of dead setups below its own number, and the scratch directories
+# (`.std-setup.<pid>`) of setups whose pid is not running. Nothing else,
+# and never a hook or a backup. LIMIT: an older installer does not take the lock;
 # the never-overwritten `.legacy` is what still protects an author's hook
 # from it, and a hook rewritten by two such installers at once is theirs.
 #
@@ -671,13 +675,15 @@ clear_scratch() {
     rm -f "$$1"/* 2>/dev/null
     rmdir "$$1" 2>/dev/null
 }
-release() {
-    # Remove only what THIS run created: the lock, and only while its record
-    # is still ours (a lock another setup took over is theirs; existence
-    # alone is not ownership), and the scratch directory.
-    if [ -n "$$lockheld" ] && [ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; then
+# Never remove a lock you do not own: it goes only while the file still holds
+# THIS run's record. Existence is not ownership.
+drop_lock() {
+    if [ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; then
         rm -f "$$lock"
     fi
+}
+release() {
+    [ -z "$$lockheld" ] || drop_lock
     [ -z "$$tmpd" ] || clear_scratch "$$tmpd"
     return 0
 }
@@ -748,8 +754,20 @@ while :; do
             continue
         fi
     fi
-    lock=$$lockpfx$$((top + 1))
-    if ln "$$tmpd/rec" "$$lock" 2>/dev/null; then break; fi
+    gen=$$((top + 1))
+    lock=$$lockpfx$$gen
+    if ln "$$tmpd/rec" "$$lock" 2>/dev/null; then
+        # The scan above can be stale: a higher number may have appeared (and
+        # the number below it gone) since. Ours is the lock only if it is
+        # still the top; if not, give it up and look again.
+        top
+        [ "$$top" -eq "$$gen" ] && break
+        drop_lock
+        waited=$$((waited + 1))
+        [ "$$waited" -le "$$limit" ] ||
+            fail "cannot take the lock: $$lockpfx$$top is above ours"
+        continue
+    fi
     [ -e "$$lock" ] || fail "cannot create $$lock (does this filesystem allow hard links?)"
 done
 lockheld=1

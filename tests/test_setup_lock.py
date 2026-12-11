@@ -61,9 +61,29 @@ SABOTAGES = {
         'cp -RpP "$$1" "$$2"',
     ),
     "removes_any_lock": (
-        'if [ -n "$$lockheld" ] && '
-        '[ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; then',
-        'if [ -n "$$lockheld" ]; then',
+        '    if [ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; then\n'
+        '        rm -f "$$lock"',
+        '    if true; then\n        rm -f "$$lock"',
+    ),
+    "stale_top": (
+        '[ "$$top" -eq "$$gen" ] && break', "break",
+    ),
+    "keeps_dead_records": (
+        'live "$$(cat "$$f" 2>/dev/null)" || rm -f "$$f"', "true",
+    ),
+    "keeps_dead_scratch": (
+        '    clear_scratch "$$d"\ndone', '    true\ndone',
+    ),
+    "clears_live_scratch": (
+        '[ -n "$$p" ] && ! alive "$$p" || continue', "[ -n \"$$p\" ] || continue",
+    ),
+    "no_owns_before_moves": (
+        'owns || fail "$$lock is no longer this setup\'s; nothing was '
+        'changed after this point"', "true",
+    ),
+    "no_owns_before_install": (
+        'owns || fail "$$lock is no longer this setup\'s; $$h is unchanged"',
+        "true",
     ),
     "any_type_only_with_its_hook": (
         'present "$$f" && generated "$$f" || continue',
@@ -252,6 +272,124 @@ class SetupTakesTurns(_Locked):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no longer this setup's", r.stderr)
         self.assertEqual(theirs.read_text(), "99999999 7\n")
+
+    def shim_dir(self, name: str, body: str) -> str:
+        d = self.tmp / name
+        d.mkdir(exist_ok=True)
+        f = d / name
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+        return str(d)
+
+    def lock_swapping_git(self) -> str:
+        """A `git` that, once setup holds the lock, replaces its record
+        with a dead setup's, as a takeover that judged it dead would."""
+        lock = self.hook(".std-setup.lock.1")
+        return self.shim_dir(
+            "git",
+            f'L="{lock}"\nif [ -f "$L" ] && [ "$(cat "$L")" != '
+            f'"99999999 7" ]; then rm -f "$L"; echo "99999999 7" > "$L"; '
+            f'fi\nexec {shutil.which("git")} "$@"\n')
+
+    def test_owns_is_checked_before_the_moves(self):
+        stock = "#!/bin/sh\n" + self.STOCK + "exit 1\n"
+        self.put("pre-commit.legacy", stock)
+        r = self.run_setup(path=self.lock_swapping_git())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing was changed", r.stderr)
+        self.assertEqual(self.aside("pre-commit.legacy"), [])
+
+    def test_owns_is_checked_before_each_install(self):
+        r = self.run_setup(path=self.lock_swapping_git())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(self.hook("pre-commit").exists())
+
+    def test_no_owns_before_the_moves_is_caught(self):
+        self.use(_line(*SABOTAGES["no_owns_before_moves"]))
+        stock = "#!/bin/sh\n" + self.STOCK + "exit 1\n"
+        self.put("pre-commit.legacy", stock)
+        self.run_setup(path=self.lock_swapping_git())
+        self.assertNotEqual(self.aside("pre-commit.legacy"), [])
+
+    def test_no_owns_before_an_install_is_caught(self):
+        self.use(_line(*SABOTAGES["no_owns_before_install"]))
+        self.run_setup(path=self.lock_swapping_git())
+        self.assertTrue(self.hook("pre-commit").exists())
+
+    def higher_after_link(self):
+        """A live holder at number 2 appears just as setup links number 1:
+        its scan was stale. Returns (holder, shim path with instant sleep)."""
+        holder = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(holder.kill)
+        two = self.hook(".std-setup.lock.2")
+        ln = self.shim_dir(
+            "ln",
+            f'case "$*" in *.std-setup.lock.1) echo {holder.pid} > "{two}" '
+            f';; esac\nexec {shutil.which("ln")} "$@"\n')
+        return holder, ln + os.pathsep + self.instant_sleep()
+
+    def test_a_higher_number_after_the_link_wins(self):
+        holder, path = self.higher_after_link()
+        r = self.run_setup(path=path)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn(str(holder.pid), r.stderr)
+        self.assertFalse(self.lock().exists(), "our own record was kept")
+        self.assertFalse(self.hook("pre-commit").exists())
+
+    def test_a_stale_top_is_caught(self):
+        self.use(_line(*SABOTAGES["stale_top"]))
+        _, path = self.higher_after_link()
+        r = self.run_setup(path=path)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_dead_records_and_scratch_are_cleared_live_ones_kept(self):
+        self.setup_in(self.main)
+        hooks = self.hook("x").parent
+        dead = self.dead_pid()
+        (hooks / ".std-setup.lock.1").write_text(f"{dead} 1\n")
+        gone = hooks / f".std-setup.{dead}"
+        gone.mkdir()
+        (gone / "pid").write_text(f"{dead}\n")
+        (gone / "rec").write_text("x\n")
+        holder = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(holder.kill)
+        kept = hooks / f".std-setup.{holder.pid}"
+        kept.mkdir()
+        (kept / "pid").write_text(f"{holder.pid}\n")
+        r = self.run_setup()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.leftovers(), [kept.name])
+
+    def liveness_cleanup(self):
+        self.setup_in(self.main)
+        hooks = self.hook("x").parent
+        dead = self.dead_pid()
+        (hooks / ".std-setup.lock.1").write_text(f"{dead} 1\n")
+        gone = hooks / f".std-setup.{dead}"
+        gone.mkdir()
+        (gone / "pid").write_text(f"{dead}\n")
+        holder = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(holder.kill)
+        kept = hooks / f".std-setup.{holder.pid}"
+        kept.mkdir()
+        (kept / "pid").write_text(f"{holder.pid}\n")
+        self.run_setup()
+        return hooks, gone, kept
+
+    def test_keeping_dead_records_is_caught(self):
+        self.use(_line(*SABOTAGES["keeps_dead_records"]))
+        hooks, _, _ = self.liveness_cleanup()
+        self.assertTrue((hooks / ".std-setup.lock.1").exists())
+
+    def test_keeping_dead_scratch_is_caught(self):
+        self.use(_line(*SABOTAGES["keeps_dead_scratch"]))
+        _, gone, _ = self.liveness_cleanup()
+        self.assertTrue(gone.exists())
+
+    def test_clearing_a_live_scratch_is_caught(self):
+        self.use(_line(*SABOTAGES["clears_live_scratch"]))
+        _, _, kept = self.liveness_cleanup()
+        self.assertFalse(kept.exists())
 
     def test_a_second_installer_without_the_lock_cannot_take_legacy(self):
         """The link that never overwrites: the author's only copy survives

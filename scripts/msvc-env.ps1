@@ -27,6 +27,13 @@
 .PARAMETER Arch
     The argument vcvarsall.bat takes. Default ``x64``.
 
+.PARAMETER VcvarsPath
+    A vcvarsall.bat to call instead of the one vswhere finds. The test seam
+    for tests/msvc-env.Tests.ps1, which passes stubs; leave it unset.
+
+    A session that already has the wanted arch is not an error: a re-run
+    that changes nothing succeeds.
+
 .EXAMPLE
     PS> scripts/msvc-env.ps1 x64
     PS> clang-cl /nologo t.c
@@ -37,7 +44,10 @@
       run: scripts/msvc-env.ps1 x64
 #>
 [CmdletBinding()]
-param([string]$Arch = 'x64')
+param(
+    [string]$Arch = 'x64',
+    [string]$VcvarsPath
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -47,16 +57,24 @@ function Stop-MsvcEnv([string]$Message) {
 
 if (-not $IsWindows) { Stop-MsvcEnv 'this runs on Windows' }
 
-$pf86 = ${env:ProgramFiles(x86)}
-$vswhere = Join-Path $pf86 'Microsoft Visual Studio/Installer/vswhere.exe'
-if (-not (Test-Path -LiteralPath $vswhere)) {
-    Stop-MsvcEnv "no vswhere at $vswhere"
+if ($VcvarsPath) {
+    # The test seam: tests/msvc-env.Tests.ps1 supplies a stub vcvarsall.bat,
+    # so each guard below is exercised alone. Nothing else passes it.
+    $vs = '(-VcvarsPath)'
+    $vcvars = $VcvarsPath
 }
-$vs = & $vswhere -latest -products '*' `
-    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-    -property installationPath
-if (-not $vs) { Stop-MsvcEnv 'no Visual Studio with the C++ tools' }
-$vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+else {
+    $pf86 = ${env:ProgramFiles(x86)}
+    $vswhere = Join-Path $pf86 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) {
+        Stop-MsvcEnv "no vswhere at $vswhere"
+    }
+    $vs = & $vswhere -latest -products '*' `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath
+    if (-not $vs) { Stop-MsvcEnv 'no Visual Studio with the C++ tools' }
+    $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
+}
 
 # Batch files, not a `cmd /c "..."` one-liner: the quoted path would pass
 # through PowerShell's quoting and cmd's own, and a space in "Program Files"
@@ -68,14 +86,21 @@ try {
     $afterBat = Join-Path $tmp 'after.bat'
     Set-Content -LiteralPath $beforeBat -Value "@set`r`n" -NoNewline
     Set-Content -LiteralPath $afterBat -NoNewline -Value (
-        "@call `"$vcvars`" $Arch >nul || exit /b 1`r`n@set`r`n")
+        "@call `"$vcvars`" $Arch >nul`r`n@echo MSVCENV_RC=%errorlevel%`r`n@set`r`n")
 
     $before = @{}
     foreach ($line in (& cmd.exe /d /c $beforeBat)) {
         if ($line -match '^([^=]+)=(.*)$') { $before[$Matches[1]] = $Matches[2] }
     }
-    $afterLines = & cmd.exe /d /c $afterBat
-    if ($LASTEXITCODE -ne 0) { Stop-MsvcEnv "vcvarsall.bat $Arch failed" }
+    # vcvarsall's exit code rides out as a marker line, ahead of `set`, so the
+    # environment is still printed after a failure and the exit-code guard
+    # and the arch readback below each refuse on their own.
+    $rc = $null
+    $afterLines = foreach ($line in (& cmd.exe /d /c $afterBat)) {
+        if ($line -match '^MSVCENV_RC=(\d+)$') { $rc = [int]$Matches[1] }
+        else { $line }
+    }
+    if ($rc -ne 0) { Stop-MsvcEnv "vcvarsall.bat $Arch failed" }
 }
 finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -100,7 +125,6 @@ if ($got -ne $want) {
 $changed = @($after.Keys | Where-Object {
         (-not $before.ContainsKey($_)) -or ($before[$_] -cne $after[$_])
     })
-if (-not $changed) { Stop-MsvcEnv "vcvarsall.bat $Arch changed nothing" }
 
 foreach ($name in $changed) {
     Set-Item -LiteralPath "Env:$name" -Value $after[$name]

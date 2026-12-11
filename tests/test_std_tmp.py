@@ -73,7 +73,7 @@ class MissingTmpdir(unittest.TestCase):
         sep = r"[\\/]"
         return bool(
             re.search(
-                r"cannot create a temp file in \S*"
+                r"cannot create a temp file in .*?"
                 + re.escape(self.tmp.name)
                 + sep
                 + re.escape(self.missing.name)
@@ -100,6 +100,9 @@ class MissingTmpdir(unittest.TestCase):
             "ERROR: cannot create a temp file in "
             f"C:\\Users\\x\\Temp\\{here}\\no-such-dir (TMPDIR).",
             f"ERROR: cannot create a temp file in /var/tmp/{here}/no-such-dir",
+            # An account name with a space puts one in the temp path.
+            "ERROR: cannot create a temp file in "
+            f"C:\\Users\\John Smith\\Temp\\{here}\\no-such-dir (TMPDIR).",
         ):
             with self.subTest(good=good):
                 self.assertTrue(self.names_missing_dir(good))

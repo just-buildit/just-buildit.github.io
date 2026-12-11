@@ -96,6 +96,15 @@ Describe 'msvc-env.ps1 guards' {
         }
     }
 
+    # vcvarsall accepts amd64 as an alias and reports it back as x64, so the
+    # readback must not compare the argument's last field literally.
+    foreach ($alias in 'x86_amd64', 'amd64') {
+        It "accepts $alias, which vcvarsall reports as x64" {
+            $r = & $script:Invoke "@set VSCMD_ARG_TGT_ARCH=x64" $alias
+            if ($r.Rc -ne 0) { throw "exit $($r.Rc): $($r.Out)" }
+        }
+    }
+
     It 'succeeds when the session already has the wanted arch' {
         # An idempotent re-run: vcvarsall changes nothing, and that is fine.
         $env:VSCMD_ARG_TGT_ARCH = 'x64'

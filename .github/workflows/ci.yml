@@ -1409,6 +1409,13 @@ jobs:
             *"vcvarsall.bat no-such-arch"*) ;;
             *) echo "::error::not the arch refusal"; exit 1 ;;
           esac
+      - name: x86_amd64 and amd64 are accepted (vcvarsall reports x64)
+        run: |
+          # Each against its own GITHUB_ENV file, so nothing reaches the x64
+          # step below. A refusal exits 1, which fails the step.
+          for a in x86_amd64 amd64; do
+            GITHUB_ENV="$RUNNER_TEMP/ghe.$a" scripts/msvc-env.sh "$a"
+          done
       - name: MSVC developer environment (x64)
         run: scripts/msvc-env.sh x64
       - name: A later step builds with cl.exe and clang-cl
@@ -1442,8 +1449,8 @@ jobs:
       - name: Each guard refuses on its own (stub vcvarsall, Pester)
         run: |
           $r = Invoke-Pester -Path tests/msvc-env.Tests.ps1 -PassThru
-          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 6) {
-            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 6"
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 8) {
+            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 8"
             exit 1
           }
       - name: A bad arch is refused
@@ -1468,6 +1475,18 @@ jobs:
           # The step exits with the last native exit code, which is the
           # refusal's 1: that is the expected result, not a failure.
           exit 0
+      - name: x86_amd64 and amd64 are accepted (vcvarsall reports x64)
+        run: |
+          # Each in a child with GITHUB_ENV cleared, so nothing leaks into the
+          # x64 step below. Both documented aliases target x64.
+          $env:GITHUB_ENV = $null
+          foreach ($a in 'x86_amd64', 'amd64') {
+            pwsh -NoProfile -Command "& scripts/msvc-env.ps1 $a; if (`$env:VSCMD_ARG_TGT_ARCH -ne 'x64') { exit 1 }; if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { exit 1 }"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Output "::error::msvc-env.ps1 $a was refused"
+              exit 1
+            }
+          }
       - name: MSVC developer environment (x64)
         run: |
           scripts/msvc-env.ps1 x64

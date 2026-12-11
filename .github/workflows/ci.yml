@@ -1413,6 +1413,47 @@ jobs:
           clang-cl //nologo t.c //Fe:t_clang.exe
           [ "$(./t_clang.exe | tr -d '\r')" = ok ]
 
+  # scripts/msvc-env.ps1 is the same thing for a pwsh with no bash on the
+  # machine (native Windows): it loads the environment into the session AND
+  # into $GITHUB_ENV, so both are proven -- the same step, then the next one.
+  msvc-env-ps1:
+    name: msvc-env.ps1 (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Without it, there is no MSVC environment
+        run: |
+          if ((Get-Command cl.exe -ErrorAction SilentlyContinue) -or
+              $env:VSCMD_ARG_TGT_ARCH) {
+            Write-Output "::error::the runner already has an MSVC environment, so the checks below could pass without msvc-env.ps1"
+            exit 1
+          }
+      - name: A bad arch is refused
+        run: |
+          pwsh -NoProfile -File scripts/msvc-env.ps1 no-such-arch *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "::error::msvc-env.ps1 accepted an arch vcvarsall rejects"
+            exit 1
+          }
+      - name: MSVC developer environment (x64)
+        run: |
+          scripts/msvc-env.ps1 x64
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { exit 1 }
+          if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) { exit 1 }
+      - name: A later step builds with cl.exe and clang-cl
+        run: |
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { exit 1 }
+          Set-Content t.c '#include <stdio.h>
+          int main(void) { puts("ok"); return 0; }'
+          cl.exe /nologo t.c /Fe:t_cl.exe
+          if ($LASTEXITCODE -ne 0 -or (./t_cl.exe) -ne 'ok') { exit 1 }
+          clang-cl /nologo t.c /Fe:t_clang.exe
+          if ($LASTEXITCODE -ne 0 -or (./t_clang.exe) -ne 'ok') { exit 1 }
+
   ci-passed:
     name: CI passed
     needs:
@@ -1422,6 +1463,7 @@ jobs:
       - mypy
       - changelog
       - msvc-env
+      - msvc-env-ps1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # `always()` so this still runs when a dependency failed — otherwise it

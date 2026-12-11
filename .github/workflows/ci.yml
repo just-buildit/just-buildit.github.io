@@ -1409,6 +1409,21 @@ jobs:
             *"vcvarsall.bat no-such-arch"*) ;;
             *) echo "::error::not the arch refusal"; exit 1 ;;
           esac
+      - name: A stale arch does not pass a bad one; an upper-case arch is accepted
+        run: |
+          # vcvarsall's usage error leaves VSCMD_ARG_TGT_ARCH alone and exits
+          # 0, so an inherited x64 must not let a bogus argument through.
+          if out=$(VSCMD_ARG_TGT_ARCH=x64 GITHUB_ENV="$RUNNER_TEMP/ghe.stale" \
+                   scripts/msvc-env.sh bogus_x64 2>&1); then
+            echo "::error::msvc-env.sh accepted bogus_x64 on a stale x64"
+            exit 1
+          fi
+          echo "$out"
+          case $out in
+            *"vcvarsall.bat bogus_x64 set target arch"*) ;;
+            *) echo "::error::not the arch refusal"; exit 1 ;;
+          esac
+          GITHUB_ENV="$RUNNER_TEMP/ghe.upper" scripts/msvc-env.sh X64
       - name: x86_amd64 and amd64 are accepted (vcvarsall reports x64)
         run: |
           # Each against its own GITHUB_ENV file, so nothing reaches the x64
@@ -1449,8 +1464,8 @@ jobs:
       - name: Each guard refuses on its own (stub vcvarsall, Pester)
         run: |
           $r = Invoke-Pester -Path tests/msvc-env.Tests.ps1 -PassThru
-          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 11) {
-            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 11"
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 14) {
+            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 14"
             exit 1
           }
       - name: A bad arch is refused

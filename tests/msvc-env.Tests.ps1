@@ -104,6 +104,8 @@ Describe 'msvc-env.ps1 guards' {
         @{ alias = 'x86_amd64' }
         @{ alias = 'amd64' }
         @{ alias = 'arm64_amd64' }
+        @{ alias = 'X64' }
+        @{ alias = 'AMD64' }
     ) {
         param($alias)
         $r = & $script:Invoke '@set VSCMD_ARG_TGT_ARCH=x64' $alias
@@ -125,10 +127,23 @@ Describe 'msvc-env.ps1 guards' {
         }
     }
 
-    It 'succeeds when the session already has the wanted arch' {
-        # An idempotent re-run: vcvarsall changes nothing, and that is fine.
+    It 'refuses an argument vcvarsall never accepted, despite a stale arch' {
+        # vcvarsall's usage error leaves VSCMD_ARG_TGT_ARCH alone and exits 0.
+        # With x64 inherited from an earlier step, the readback would pass
+        # unless the script clears the variable before the call.
         $env:VSCMD_ARG_TGT_ARCH = 'x64'
-        $r = & $script:Invoke '@rem nothing to change'
+        $r = & $script:Invoke '@rem usage error: sets nothing' 'bogus_x64'
+        if ($r.Rc -eq 0) { throw "accepted bogus_x64: $($r.Out)" }
+        if ($r.Out -notmatch "set target arch 'nothing'") {
+            throw "wrong refusal: $($r.Out)"
+        }
+    }
+
+    It 'succeeds when the session already has the wanted arch' {
+        # An idempotent re-run: vcvarsall sets the same arch again, so there
+        # is nothing new to export, and that is fine.
+        $env:VSCMD_ARG_TGT_ARCH = 'x64'
+        $r = & $script:Invoke '@set VSCMD_ARG_TGT_ARCH=x64'
         if ($r.Rc -ne 0) { throw "exit $($r.Rc): $($r.Out)" }
         if ($r.Exported.Count -ne 0) {
             throw "exported on a no-op: $($r.Exported -join '|')"

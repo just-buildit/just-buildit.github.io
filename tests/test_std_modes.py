@@ -61,7 +61,7 @@ class AdopterModes(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, onerror=_force_remove)
-        canon = self.tmp / "canon"
+        canon = self.canon = self.tmp / "canon"
         self.app = self.tmp / "app"
         canon.mkdir()
         self.app.mkdir()
@@ -94,8 +94,23 @@ class AdopterModes(unittest.TestCase):
     def modes(self) -> dict[str, str]:
         return index_modes(self.app)
 
-    def make(self, target: str) -> subprocess.CompletedProcess[str]:
+    def entry(self, path: str) -> tuple[str, str]:
+        """The (mode, blob id) the index holds for ``path``."""
+        out = subprocess.run(
+            ["git", "-C", str(self.app), "ls-files", "-s", "--", path],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        meta = out.split("\t", 1)[0].split()
+        return meta[0], meta[1]
+
+    def make(
+        self, target: str, shim: pathlib.Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
+        if shim is not None:
+            env["PATH"] = str(shim) + os.pathsep + env["PATH"]
         return subprocess.run(
             ["make", "-s", "--no-print-directory", "-C", str(self.app),
              target],
@@ -145,6 +160,44 @@ class AdopterModes(unittest.TestCase):
         self.assertEqual(self.modes()["plain.txt"], "100644")
         r = self.make("standard-check")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_update_changes_only_the_index_mode(self) -> None:
+        # #295: `git update-index --chmod` also stages the file's content, so
+        # a fix of one file's mode left that file staged beside every other
+        # updated file unstaged. The mode is set on the indexed blob instead.
+        (self.canon / "tool.sh").write_text("#!/bin/sh\necho NEW\n")
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        before = self.entry("tool.sh")
+        r = self.make("standard-update")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mode, blob = self.entry("tool.sh")
+        self.assertEqual(mode, "100755")
+        self.assertEqual(
+            blob, before[1], "standard-update staged the new content"
+        )
+        self.assertIn(
+            "NEW", (self.app / "tool.sh").read_text(),
+            "the working tree has the fetched bytes",
+        )
+
+    def test_an_untracked_file_is_not_compared(self) -> None:
+        # #296: an untracked file has no index entry, and on an
+        # all-executable mount (WSL on /mnt/c) chmod cannot clear its bit, so
+        # a comparison could never pass. The mode is skipped, and the check
+        # says so. `chmod` here is a no-op shim: the filesystem that cannot
+        # clear the bit.
+        self.git("rm", "-q", "--cached", "plain.txt")
+        (self.app / "plain.txt").chmod(0o755)
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        (shim / "chmod").write_text("#!/bin/sh\nexit 0\n")
+        (shim / "chmod").chmod(0o755)
+        for target in ("standard-check", "standard-update"):
+            with self.subTest(target=target):
+                r = self.make(target, shim)
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, out)
+                self.assertIn("mode NOT checked on 1 untracked", out)
 
 
 class CanonicalModes(unittest.TestCase):

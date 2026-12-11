@@ -61,6 +61,59 @@ class MissingTmpdir(unittest.TestCase):
         )
         self.missing = self.tmp / "no-such-dir"
 
+    def names_missing_dir(self, out: str) -> bool:
+        """Whether ``out`` refuses and names the missing directory.
+
+        Matched on the last two path components, ``<tmp dir>/no-such-dir``,
+        not on the full string: on Windows the test sets ``TMPDIR`` to
+        ``C:\\Users\\...\\no-such-dir`` and MSYS hands make and mktemp the
+        POSIX spelling ``/tmp/<tmp dir>/no-such-dir``. The gate names the
+        directory either way; the spelling is the platform's.
+        """
+        sep = r"[\\/]"
+        return bool(
+            re.search(
+                r"cannot create a temp file in \S*"
+                + re.escape(self.tmp.name)
+                + sep
+                + re.escape(self.missing.name)
+                + r"(?![\w-])",
+                out,
+            )
+        )
+
+    def assert_names_missing_dir(self, out: str) -> None:
+        self.assertTrue(
+            self.names_missing_dir(out),
+            f"the refusal does not name {self.missing.name} under "
+            f"{self.tmp.name}:\n{out}",
+        )
+
+    def test_name_check_takes_both_spellings_only(self) -> None:
+        # The assertion's own sabotage: it accepts the Windows and the POSIX
+        # spelling of the missing directory, and rejects a message that does
+        # not name it, names another directory, or is not the refusal.
+        here = self.tmp.name
+        for good in (
+            f"ERROR: cannot create a temp file in /tmp/{here}/no-such-dir "
+            "(TMPDIR).",
+            "ERROR: cannot create a temp file in "
+            f"C:\\Users\\x\\Temp\\{here}\\no-such-dir (TMPDIR).",
+            f"ERROR: cannot create a temp file in /var/tmp/{here}/no-such-dir",
+        ):
+            with self.subTest(good=good):
+                self.assertTrue(self.names_missing_dir(good))
+        for bad in (
+            "ERROR: cannot create a temp file in /tmp (TMPDIR).",
+            f"ERROR: cannot create a temp file in /tmp/{here}/other-dir",
+            "ERROR: cannot create a temp file in /tmp/elsewhere/no-such-dir",
+            f"ERROR: cannot fetch /tmp/{here}/no-such-dir",
+            f"cannot create a temp file in /tmp/{here}/no-such-dir-2",
+            "",
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.names_missing_dir(bad))
+
     def make(self, target: str, tmpdir: pathlib.Path):
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
         env["TMPDIR"] = str(tmpdir)
@@ -89,9 +142,7 @@ class MissingTmpdir(unittest.TestCase):
                 r = self.make(target, self.missing)
                 out = r.stdout + r.stderr
                 self.assertNotEqual(r.returncode, 0, out)
-                self.assertIn(
-                    f"cannot create a temp file in {self.missing}", out
-                )
+                self.assert_names_missing_dir(out)
                 self.assertNotIn("cannot fetch", out)
                 self.assertNotIn("differs from", out)
 

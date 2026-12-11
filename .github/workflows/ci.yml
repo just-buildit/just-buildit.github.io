@@ -1398,10 +1398,17 @@ jobs:
           fi
       - name: A bad arch is refused
         run: |
-          if scripts/msvc-env.sh no-such-arch; then
+          # Exit code AND the refusal's own text: a crash or a missing
+          # vswhere is not the arch being refused.
+          if out=$(scripts/msvc-env.sh no-such-arch 2>&1); then
             echo "::error::msvc-env.sh accepted an arch vcvarsall rejects"
             exit 1
           fi
+          echo "$out"
+          case $out in
+            *"vcvarsall.bat no-such-arch"*) ;;
+            *) echo "::error::not the arch refusal"; exit 1 ;;
+          esac
       - name: MSVC developer environment (x64)
         run: scripts/msvc-env.sh x64
       - name: A later step builds with cl.exe and clang-cl
@@ -1432,14 +1439,30 @@ jobs:
             Write-Output "::error::the runner already has an MSVC environment, so the checks below could pass without msvc-env.ps1"
             exit 1
           }
+      - name: Each guard refuses on its own (stub vcvarsall, Pester)
+        run: |
+          $r = Invoke-Pester -Path tests/msvc-env.Tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0 -or $r.PassedCount -lt 5) {
+            Write-Output "::error::failed $($r.FailedCount), passed $($r.PassedCount) of 5"
+            exit 1
+          }
       - name: A bad arch is refused
         run: |
-          # The step's wrapper stops on any stderr line; the refusal is on
-          # stderr by design, so only the exit code is read here.
+          # The step's wrapper stops on any stderr line, and the refusal is on
+          # stderr by design. Both the exit code and the refusal's own text
+          # are required, so a crash, a missing vswhere or a wrong-OS exit
+          # cannot pass for it.
           $ErrorActionPreference = 'Continue'
-          pwsh -NoProfile -File scripts/msvc-env.ps1 no-such-arch *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $out = pwsh -NoProfile -File scripts/msvc-env.ps1 no-such-arch 2>&1 |
+            Out-String
+          $rc = $LASTEXITCODE
+          Write-Output $out
+          if ($rc -eq 0) {
             Write-Output "::error::msvc-env.ps1 accepted an arch vcvarsall rejects"
+            exit 1
+          }
+          if ($out -notmatch 'vcvarsall\.bat no-such-arch') {
+            Write-Output "::error::exit $rc, but not the arch refusal"
             exit 1
           }
           # The step exits with the last native exit code, which is the

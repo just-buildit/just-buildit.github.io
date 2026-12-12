@@ -184,10 +184,15 @@ function Get-JbSiblingName {
         NAME, and anything else would let a script write outside the cache.
         A reference preceded by a backtick (inside a here-string that
         WRITES a script, as setup-system.ps1's run.ps1 does) is that other
-        script's, not this one's, and is not matched.
+        script's, not this one's, and is not matched. Nor is one inside a
+        single-quoted here-string, which is literal text.
     #>
     param([Parameter(Mandatory)][string]$Text)
-    $found = [regex]::Matches($Text, "Join-Path \`$PSScriptRoot '([A-Za-z0-9._-]+\.ps1)'")
+    # A single-quoted here-string is a literal: whatever it holds is the
+    # text of a script this one WRITES (setup-system.ps1's launch.ps1 names
+    # run.ps1 beside itself), never a file this one reads.
+    $code = [regex]::Replace($Text, "(?s)@'[ \t]*\r?\n.*?\r?\n'@", '')
+    $found = [regex]::Matches($code, "Join-Path \`$PSScriptRoot '([A-Za-z0-9._-]+\.ps1)'")
     foreach ($m in $found) { $m.Groups[1].Value }
 }
 

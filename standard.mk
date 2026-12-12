@@ -2418,8 +2418,8 @@ endif
 # The project's own extras -- a tool no package manager has -- go in an
 # optional docker/ci-extra.sh, whose --fingerprint lines join the fingerprint.
 ifeq ($(HAS_CI_IMAGE),1)
-STD_TARGETS += ci-image-config ci-image-check ci-image-build ci-image-smoke \
-               ci-image-base ci-image-migrate ci-shell
+STD_TARGETS += ci-image-config ci-image-check ci-image-owing ci-image-build \
+               ci-image-smoke ci-image-base ci-image-migrate ci-shell
 
 CI_IMAGE_REPO         ?=
 CI_IMAGE_BASES        ?= ubuntu:24.04
@@ -2465,6 +2465,14 @@ ci-image-config: ## Print the CI image settings as KEY=VALUE (plumbing)
 	      'packager_base_amd64=$(PACKAGER_IMAGE_BASE_AMD64)' \
 	      'packager_base_arm64=$(PACKAGER_IMAGE_BASE_ARM64)' \
 	      'packager_groups=$(PACKAGER_GROUPS)')
+
+# What the workflow rebuilds: the bases that owe, and whether the packager
+# owes, as KEY=VALUE lines the workflow appends to its outputs. The workflow
+# builds every base when CI_IMAGE_OWING_ALL=1 (a schedule, a dispatch, or a
+# refresh); otherwise only what the committed pin says owes.
+ci-image-owing: ## [CI_IMAGE_OWING_ALL=1] Print the bases and packager that owe a rebuild (plumbing)
+	@printf '%s\n' 'owing='"$$($(_std_ci_image) owing $(if $(CI_IMAGE_OWING_ALL),--all))" \
+	    $(if $(filter 1,$(HAS_PACKAGER_IMAGE)),'packager_owes='"$$($(_std_packager_image) packager-owes $(if $(CI_IMAGE_OWING_ALL),--all))",'packager_owes=0')
 
 # Builds the FIRST base for this machine's arch from the PINNED inputs, so a
 # local image is the pinned one. BASE=<image> picks another listed base.
@@ -2785,7 +2793,7 @@ _STD_SECTION = case "$$t" in \
     changelog-check|changelog-sections-check|changelog-assemble \
         |changelog-assembled-check|changelog-version-check) tsec="Changelog";; \
     test-examples) tsec="Examples";; \
-    ci-image-config|ci-image-check|ci-image-build|ci-image-smoke|ci-image-base|ci-shell) \
+    ci-image-config|ci-image-check|ci-image-owing|ci-image-build|ci-image-smoke|ci-image-base|ci-shell) \
         tsec="CI-image";; \
     packager-image-check|packager-image-build|packager-image-smoke) tsec="Packager-image";; \
     standard-check|standard-update|standard-files|help-check|ghost-check|hook-dispatch-check|hook-stage-check|tracked-paths-check|workflow-timeout-check|workflow-dispatch-check|close-keywords-check|self-hosted-check) \

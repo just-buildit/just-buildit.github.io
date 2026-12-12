@@ -713,25 +713,29 @@ class TestTheWorkflow(unittest.TestCase):
     text = WORKFLOW.read_text(encoding="utf-8")
 
     def test_the_pin_is_written_only_by_the_script(self):
-        self.assertIn("scripts/ci-image.py write-pin", self.text)
+        self.assertIn("scripts/ci-image.py assemble", self.text)
         self.assertEqual(self.text.count("> .github/ci-images.env"), 0)
 
     def test_it_repins_only_when_something_moved(self):
         self.assertIn("steps.pin.outputs.changed == '1'", self.text)
 
-    def test_a_branch_push_builds_only_when_the_pin_is_owed(self):
-        """A release bump moves no source the image reads, so it builds
-        nothing; a schedule or dispatch always builds (doppler#1765)."""
-        # The condition may name the packager too (HAS_PACKAGER_IMAGE), so the
-        # match is the push test, then the CI check, then the owed=false arm.
+    def test_a_branch_push_builds_only_what_owes(self):
+        """A push builds the bases the pin says owe, and the packager when it
+        owes; a schedule, a dispatch or a refresh builds every base. The
+        decision is make's (ci-image-owing), so the YAML names no base.
+        Sabotage: the push test is dropped, and a push builds every base."""
         self.assertRegex(
             self.text,
-            r'(?s)"\$\{\{ github\.event_name \}\}" = push \] && '
-            r'make -s ci-image-check\b.*?;\s+then\s+echo "owed=false"',
+            r'(?s)all=\s+if \[ "\$\{\{ github\.event_name \}\}" != push \] \|\| '
+            r'\[ "\$REFRESH" = true \]; then\s+all=1',
         )
+        self.assertIn('make -s ci-image-owing CI_IMAGE_OWING_ALL="$all"', self.text)
         build = self.text[self.text.index("\n  build:"):]
-        build = build[:build.index("\n  publish:")]
-        self.assertIn("if: needs.resolve.outputs.owed == 'true'", build)
+        build = build[:build.index("\n  packager:")]
+        self.assertIn("if: needs.resolve.outputs.owing != ''", build)
+        packager = self.text[self.text.index("\n  packager:"):]
+        packager = packager[:packager.index("\n  publish:")]
+        self.assertIn("needs.resolve.outputs.packager_owes == '1'", packager)
 
     def test_an_unlanded_branch_repin_keeps_the_run_red(self):
         """Branch landing has no PR to be the signal, and a green run
@@ -960,11 +964,29 @@ class TestWhatOwes(_Tree):
 
     def _pinned(self, bases="ubuntu:24.04 ubuntu:22.04"):
         """A pin whose 24.04 and 22.04 source hashes match this tree."""
+        prev = self.env_extra
         self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
         try:
             return {**GOOD, **self.source_hashes()}
         finally:
-            self.env_extra = {}
+            self.env_extra = prev
+
+    def _arrange(self, packager: bool = False) -> None:
+        """The tree the assemble tests share: bench on 24.04 only, and the
+        packager on when asked, with its Dockerfile and its arch bases."""
+        self._boot_bench()
+        self.env_extra = {
+            "CI_IMAGE_BASES": "ubuntu:22.04 ubuntu:24.04 ubuntu:26.10",
+            "CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench",
+        }
+        if packager:
+            (self.root / "docker" / "packager.Dockerfile").write_text("FROM x\n")
+            self.env_extra |= {
+                "PACKAGER_IMAGE_ENABLED": "1",
+                "PACKAGER_GROUPS": "packager",
+                "PACKAGER_BASE_AMD64": "quay.io/pypa/manylinux_2_28_x86_64",
+                "PACKAGER_BASE_ARM64": "quay.io/pypa/manylinux_2_28_aarch64",
+            }
 
     def test_a_new_base_owes_alone(self):
         """26.10 has no pinned keys, so it owes; the pinned bases do not.
@@ -1011,21 +1033,91 @@ class TestWhatOwes(_Tree):
         self.assertEqual(self._owing(pin, refresh=True, bases=bases),
                          ["ubuntu:24.04", "ubuntu:22.04"])
 
-    def test_a_non_owing_base_carries_its_pinned_lines_verbatim(self):
-        """`carry` prints a non-owing base's four pinned lines exactly as the
-        pin file holds them, so the pin job writes them byte-for-byte.
-        Sabotage: carry rewrites one value, and the comparison goes red."""
-        pin = self._pinned()
-        self.write_pin(pin)
-        text = (self.root / ".github/ci-images.env").read_text()
-        want = [ln for ln in text.splitlines(True)
-                if ln.split("=", 1)[0] in (
-                    "CI_BASE_2204", "CI_IMAGE_2204",
-                    "CI_IMAGE_FINGERPRINT_2204", "CI_IMAGE_SOURCE_HASH_2204")]
-        self.assertEqual(len(want), 4)
-        r = self.run_script("carry", "ubuntu:22.04")
+    def _committed(self, pin):
+        """Write ``pin`` as the committed pin, for assemble to read."""
+        (self.root / ".github").mkdir(exist_ok=True)
+        (self.root / ".github/ci-images.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in pin.items()))
+
+    def _fresh_2610(self):
+        return {"CI_BASE_2610": "ubuntu:26.10@sha256:" + "b" * 64,
+                "CI_IMAGE_2610": "ghcr.io/x/ci@sha256:" + "c" * 64,
+                "CI_IMAGE_FINGERPRINT_2610": "e" * 64,
+                "CI_IMAGE_SOURCE_HASH_2610": "d" * 64}
+
+    def test_a_non_owing_base_keeps_its_pinned_lines_byte_identical(self):
+        """22.04 and 24.04 do not owe, so assemble writes the committed lines
+        for them even though the fresh inputs disagree. Sabotage: assemble
+        takes the fresh value for every base, and the comparison goes red."""
+        self._arrange()
+        committed = {**self._pinned(), **self._fresh_2610()}
+        committed.pop("CI_BASE_2610")
+        committed.pop("CI_IMAGE_2610")
+        committed.pop("CI_IMAGE_FINGERPRINT_2610")
+        committed.pop("CI_IMAGE_SOURCE_HASH_2610")
+        self._committed(committed)
+        before = (self.root / ".github/ci-images.env").read_text()
+        # Everything the workflow's inputs carry, plus stale 22.04 and 24.04
+        # lines that assemble must replace with the committed ones.
+        stale = {k: "stale-" + v for k, v in self._pinned().items()
+                 if "2204" in k or "2404" in k}
+        fresh_in = "".join(f"{k}={v}\n" for k, v in {
+            **self._pinned(), **stale, **self._fresh_2610()}.items())
+        self._boot_bench()
+        r = self.run_script("assemble", "--owing", "ubuntu:26.10",
+                            "--out", ".github/new.env", stdin=fresh_in)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(True), want)
+        new = (self.root / ".github/new.env").read_text()
+        for line in before.splitlines(True):
+            if line.split("=", 1)[0] in (
+                "CI_BASE_2204", "CI_IMAGE_2204",
+                "CI_IMAGE_FINGERPRINT_2204", "CI_IMAGE_SOURCE_HASH_2204",
+                "CI_BASE_2404", "CI_IMAGE_2404",
+                "CI_IMAGE_FINGERPRINT_2404", "CI_IMAGE_SOURCE_HASH_2404",
+            ):
+                self.assertIn(line, new)
+        self.assertIn("CI_IMAGE_2610=ghcr.io/x/ci@sha256:", new)
+
+    def test_an_owing_base_left_out_of_the_built_list_is_refused(self):
+        """26.10 owes by its missing keys, so a run that did not build it
+        must be refused: its old lines would be kept. Sabotage: the subset
+        check is removed, and assemble writes a pin that lacks 26.10."""
+        self._arrange()
+        self._committed(self._pinned())
+        r = self.run_script("assemble", "--owing", "",
+                            "--out", ".github/new.env", stdin="")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ubuntu:26.10 owes a rebuild", r.stderr)
+
+    def test_a_built_base_with_missing_fresh_lines_is_refused(self):
+        """A base in the built list must bring all four fresh keys; one
+        missing is refused, not silently carried. Sabotage: the fresh-key
+        check is removed, and assemble writes an incomplete pin."""
+        self._arrange()
+        self._committed(self._pinned())
+        fresh = {**self._fresh_2610()}
+        fresh.pop("CI_IMAGE_FINGERPRINT_2610")
+        r = self.run_script("assemble", "--owing", "ubuntu:26.10",
+                            "--out", ".github/new.env",
+                            stdin="".join(f"{k}={v}\n" for k, v in fresh.items()))
+        self.assertNotEqual(r.returncode, 0)
+        # assemble's own refusal, not write-pin's shape check behind it.
+        self.assertIn("was built but lacks", r.stderr)
+        self.assertIn("CI_IMAGE_FINGERPRINT_2610", r.stderr)
+
+    def test_an_owing_packager_left_unbuilt_is_refused(self):
+        """A packager that owes by its own keys or sources is refused when
+        the workflow says it was not built. Sabotage: packager_owes is
+        ignored in assemble, and the refusal does not happen."""
+        self._arrange(packager=True)
+        self._committed(self._pinned())
+        r = self.run_script("assemble", "--owing", "ubuntu:26.10",
+                            "--packager-owes", "0",
+                            "--out", ".github/new.env",
+                            stdin="".join(f"{k}={v}\n" for k, v in
+                                          self._fresh_2610().items()))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("packager owes", r.stderr)
 
     def test_a_ci_base_owing_does_not_make_the_packager_owe(self):
         """The packager owes by its own keys and sources, never because a CI

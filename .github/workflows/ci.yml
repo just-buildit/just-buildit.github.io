@@ -515,6 +515,9 @@ jobs:
           # The adopter vendors v1 (the file under test, without the new entry).
           cp "$root/standard.mk" "$app/standard.mk"
           printf 'TEST_CMD = @echo t\nTEST_FAST_CMD = @echo t\nCLEAN_PATHS = d/\nSTANDARD_URL = file://%s/standard.mk\ninclude standard.mk\n' "$canon" > "$app/Makefile"
+          # A repository: standard.mk reads modes from the index and fails
+          # when git does (#302). Files stay untracked; this is about the fetch.
+          git -C "$app" init -q
           make -C "$app" --no-print-directory standard-update
           test -f "$app/scripts/new.sh" || { echo "::error::one pass did not fetch the new vendored file"; exit 1; }
           cmp -s "$app/standard.mk" "$canon/standard.mk" || { echo "::error::standard.mk not updated"; exit 1; }

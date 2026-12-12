@@ -793,6 +793,16 @@ def _shape(name: str, value: str) -> bool:
     return re.fullmatch(_HEX64, value) is not None
 
 
+def parse_lines(text: str) -> "dict[str, str]":
+    """``KEY=VALUE`` lines, as the workflow's inputs and fresh lines are."""
+    values = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, _, v = line.strip().partition("=")
+            values[k] = v
+    return values
+
+
 def write_pin(values: "dict[str, str]", out: Path) -> None:
     """Write the pin, every key present and well formed, in a fixed order.
 
@@ -887,35 +897,77 @@ def packager_owes(pin: "dict[str, str]", refresh: bool) -> bool:
     return pin["CI_PACKAGER_SOURCE_HASH"] != packager_source_hash()
 
 
-def carry(base: str) -> "list[str]":
-    """The pinned lines of ``base``'s image, verbatim from the pin file.
+def assemble(
+    fresh: "dict[str, str]",
+    pin: "dict[str, str]",
+    built: "list[str]",
+    packager_built: bool,
+) -> "dict[str, str]":
+    """The new pin: fresh lines for the bases that were built, the committed
+    lines for the rest, refused when either would be wrong.
 
-    The workflow's pin job prints these for a base that does not owe, so its
-    digest, fingerprint and source hash come through byte-for-byte rather
-    than being rebuilt. Exits when the pin lacks one of them: a base that
-    does not owe must be pinned.
+    ``built`` is what the workflow built this run; ``fresh`` holds its
+    inputs and the lines for what it built. A base the pin says owes a
+    rebuild but that was not built is refused, because keeping its old
+    lines would pin an image the tree no longer matches. A base that was
+    built must come with all four of its fresh keys; a base that was not
+    keeps its four committed lines byte for byte. The packager follows the
+    same rule with its own keys.
+
+    >>> import os
+    >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04"
+    >>> os.environ["CI_IMAGE_GROUPS"] = "dev"
+    >>> try:
+    ...     assemble({}, {}, [], False)
+    ... except SystemExit as err:
+    ...     print("refused" if "owes a rebuild" in str(err) else err)
+    refused
     """
-    names = {n.format(k=key(base)) for n in _CI_KEYS}
-    found = [
-        ln
-        for ln in PIN.read_text(encoding="utf-8").splitlines(True)
-        if ln.split("=", 1)[0] in names
-    ]
-    if {ln.split("=", 1)[0] for ln in found} != names:
-        sys.exit(f"ci-image: carry {base}: the pin lacks {sorted(names)}")
-    return found
-
-
-def carry_packager() -> "list[str]":
-    """Pinned packager lines, verbatim, for a packager that does not owe."""
-    found = [
-        ln
-        for ln in PIN.read_text(encoding="utf-8").splitlines(True)
-        if ln.split("=", 1)[0] in _PACKAGER_KEYS
-    ]
-    if {ln.split("=", 1)[0] for ln in found} != set(_PACKAGER_KEYS):
-        sys.exit("ci-image: carry-packager: the pin lacks the packager keys")
-    return found
+    for base in built:
+        if base not in bases():
+            sys.exit(f"ci-image: {base} is not a listed base")
+    for base in owing(pin, False):
+        if base not in built:
+            sys.exit(
+                f"ci-image: refusing to assemble: {base} owes a rebuild but "
+                "was not built, so its pinned lines would be kept stale"
+            )
+    out = dict(fresh)
+    for base in bases():
+        names = [n.format(k=key(base)) for n in _CI_KEYS]
+        if base in built:
+            missing = [n for n in names if not fresh.get(n)]
+            if missing:
+                sys.exit(f"ci-image: {base} was built but lacks {missing}")
+        else:
+            missing = [n for n in names if not pin.get(n)]
+            if missing:
+                sys.exit(
+                    f"ci-image: {base} was not built and the pin lacks "
+                    f"{missing}"
+                )
+            out.update({n: pin[n] for n in names})
+    if packager_on():
+        if packager_built:
+            missing = [k for k in _PACKAGER_KEYS if not fresh.get(k)]
+            if missing:
+                sys.exit(
+                    f"ci-image: the packager was built but lacks {missing}"
+                )
+        else:
+            if packager_owes(pin, False):
+                sys.exit(
+                    "ci-image: refusing to assemble: the packager owes a "
+                    "rebuild but was not built"
+                )
+            missing = [k for k in _PACKAGER_KEYS if not pin.get(k)]
+            if missing:
+                sys.exit(
+                    "ci-image: the packager was not built and the pin lacks "
+                    f"{missing}"
+                )
+            out.update({k: pin[k] for k in _PACKAGER_KEYS})
+    return out
 
 
 def check() -> int:
@@ -1002,9 +1054,10 @@ def main(argv: "list[str]") -> int:
     p.add_argument("--all", action="store_true")
     p = sub.add_parser("packager-owes")
     p.add_argument("--all", action="store_true")
-    p = sub.add_parser("carry")
-    p.add_argument("base")
-    sub.add_parser("carry-packager")
+    p = sub.add_parser("assemble")
+    p.add_argument("--owing", default="")
+    p.add_argument("--packager-owes", choices=("0", "1"), default="0")
+    p.add_argument("--out", type=Path, default=PIN)
     p = sub.add_parser("tag")
     p.add_argument("base")
     p = sub.add_parser("snapshot")
@@ -1035,10 +1088,6 @@ def main(argv: "list[str]") -> int:
         print(" ".join(owing(read_pin(), a.all)))
     elif a.cmd == "packager-owes":
         print(int(packager_owes(read_pin(), a.all)))
-    elif a.cmd == "carry":
-        sys.stdout.writelines(carry(a.base))
-    elif a.cmd == "carry-packager":
-        sys.stdout.writelines(carry_packager())
     elif a.cmd == "tag":
         sha = os.environ.get("GITHUB_SHA", "")
         if not sha:
@@ -1058,12 +1107,16 @@ def main(argv: "list[str]") -> int:
     elif a.cmd == "join-fingerprint":
         print(join_fingerprint(a.fp))
     elif a.cmd == "write-pin":
-        values = {}
-        for line in sys.stdin:
-            if "=" in line:
-                k, _, v = line.strip().partition("=")
-                values[k] = v
-        write_pin(values, a.out)
+        write_pin(parse_lines(sys.stdin.read()), a.out)
+    elif a.cmd == "assemble":
+        built = a.owing.split()
+        new = assemble(
+            parse_lines(sys.stdin.read()),
+            read_pin(),
+            built,
+            a.packager_owes == "1",
+        )
+        write_pin(new, a.out)
     elif a.cmd == "changed":
         print(f"changed={1 if changed(a.new) else 0}")
     elif a.cmd == "check":

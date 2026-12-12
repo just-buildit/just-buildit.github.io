@@ -77,7 +77,10 @@ jobs:
       landing: ${{ steps.cfg.outputs.landing }}
       ci_workflow: ${{ steps.cfg.outputs.ci_workflow }}
       tag: ${{ steps.cfg.outputs.tag }}
-      owed: ${{ steps.owed.outputs.owed }}
+      # The bases that owe a rebuild, space-separated, and whether the
+      # packager owes (make ci-image-owing decides both; see the owe step).
+      owing: ${{ steps.owe.outputs.owing }}
+      packager_owes: ${{ steps.owe.outputs.packager_owes }}
       # The packager image (HAS_PACKAGER_IMAGE): set only when the adopter
       # turns it on, so an adopter without it sees these outputs empty.
       packager: ${{ steps.cfg.outputs.packager }}
@@ -87,31 +90,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      # A branch push builds only when the pin is OWED: when this tree's image
-      # sources no longer match it. A release bump edits bootstrap.toml's
-      # [project] version, which the source hash leaves out, so it owes
-      # nothing and builds nothing; before this, every release branch built
-      # every base on both arches to change a string no layer reads. The
-      # weekly run and a dispatch always build: they exist to ask.
-      - id: owed
+      # What is rebuilt, decided by make (ci-image-owing), not here: a push
+      # rebuilds the bases its committed pin says owe, and the packager when
+      # its sources or keys owe; a schedule, a dispatch or a refresh rebuilds
+      # every base and the packager. A bump of [project] version owes nothing.
+      # The build, pin and packager jobs loop over what this step names.
+      - id: owe
+        env:
+          REFRESH: ${{ github.event_name == 'schedule' || inputs.refresh == true }}
         run: |
-          # The packager's sources owe a rebuild too, when it is on. grep
-          # fails when it is off, so an adopter without it is unchanged. Not
-          # grep -q: under pipefail a make still writing takes SIGPIPE, and
-          # the `!` reads that as off, skipping an owed check.
-          if [ "${{ github.event_name }}" = push ] && make -s ci-image-check \
-             && { ! make -s ci-image-config | grep -x packager=1 >/dev/null \
-                  || make -s packager-image-check; }; then
-            echo "owed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "owed=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          all=
+          if [ "${{ github.event_name }}" != push ] || [ "$REFRESH" = true ]; then
+            all=1
           fi
+          make -s ci-image-owing CI_IMAGE_OWING_ALL="$all" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
       - id: cfg
         env:
           REFRESH: ${{ github.event_name == 'schedule' || inputs.refresh == true }}
+          OWING: ${{ steps.owe.outputs.owing }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -139,13 +139,19 @@ jobs:
           flag=; [ "$REFRESH" = true ] && flag=--refresh
           python3 scripts/ci-image.py inputs $flag > inputs.env
           cat inputs.env
-          # base x arch, each on its native runner.
+          # Each owing base x arch, on its native runner, with the base's own
+          # tag: named from its own snapshot, so the image is tagged with the
+          # snapshot it was built from (the snapshot subcommand reads the
+          # inputs sourced here). An empty list is harmless: the build job's
+          # `if` skips it.
+          set -a; . ./inputs.env; set +a
           matrix=$({
-          for b in $bases; do
+          for b in $OWING; do
+            t=$(python3 scripts/ci-image.py tag "$b")
             for a in amd64:ubuntu-latest arm64:ubuntu-24.04-arm; do
-              printf '{"base":"%s","key":"%s","arch":"%s","runs_on":"%s","groups":"%s"}\n' \
+              printf '{"base":"%s","key":"%s","arch":"%s","runs_on":"%s","groups":"%s","tag":"%s"}\n' \
                 "$b" "$(python3 scripts/ci-image.py key "$b")" \
-                "${a%%:*}" "${a#*:}" "$(python3 scripts/ci-image.py groups "$b")"
+                "${a%%:*}" "${a#*:}" "$(python3 scripts/ci-image.py groups "$b")" "$t"
             done
           done
           } | jq -sc '{include: .}')
@@ -169,7 +175,7 @@ jobs:
   build:
     name: Build and smoke (${{ matrix.key }}, ${{ matrix.arch }})
     needs: resolve
-    if: needs.resolve.outputs.owed == 'true'
+    if: needs.resolve.outputs.owing != ''
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 60
     permissions:
@@ -196,7 +202,7 @@ jobs:
       - name: Build, smoke, push
         env:
           REPO: ${{ needs.resolve.outputs.repo }}
-          TAG: ${{ needs.resolve.outputs.tag }}
+          TAG: ${{ matrix.tag }}
           # Not GROUPS: bash's GROUPS is a builtin array of the user's gids,
           # so `$GROUPS` would expand to a gid and install no group at all.
           IMAGE_GROUPS: ${{ matrix.groups }}
@@ -248,7 +254,7 @@ jobs:
   packager:
     name: Build and smoke (packager, ${{ matrix.arch }})
     needs: resolve
-    if: needs.resolve.outputs.owed == 'true' && needs.resolve.outputs.packager == '1'
+    if: needs.resolve.outputs.packager_owes == '1' && needs.resolve.outputs.packager == '1'
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 60
     permissions:
@@ -309,8 +315,9 @@ jobs:
     # results it needs -- the CI build's success, the packager's success or
     # skip -- and still never runs when nothing was owed or something failed.
     if: >-
-      always() && !cancelled() && needs.resolve.outputs.owed == 'true' &&
-      needs.build.result == 'success' &&
+      always() && !cancelled() &&
+      (needs.resolve.outputs.owing != '' || needs.resolve.outputs.packager_owes == '1') &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.packager.result == 'success' || needs.packager.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -340,6 +347,9 @@ jobs:
         env:
           REPO: ${{ needs.resolve.outputs.repo }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          # What was built: the owing bases, and whether the packager owes.
+          OWING: ${{ needs.resolve.outputs.owing }}
+          PACKAGER_OWES: ${{ needs.resolve.outputs.packager_owes }}
           # The packager's keys are written and compared only when it is on.
           PACKAGER_IMAGE_ENABLED: ${{ needs.resolve.outputs.packager }}
           PREPO: ${{ needs.resolve.outputs.packager_repo }}
@@ -351,13 +361,19 @@ jobs:
           CI_IMAGE_GROUPS=$(make -s ci-image-config | sed -n 's/^groups=//p')
           CI_IMAGE_BASE_GROUPS=$(make -s ci-image-config | sed -n 's/^base_groups=//p')
           export CI_IMAGE_GROUPS CI_IMAGE_BASE_GROUPS
+          # The snapshot each base's tag is named from (the tag subcommand).
+          set -a; . art/inputs.env; set +a
+          # Fresh lines for the bases that were built, and for the packager
+          # when it was; assemble carries the rest from the committed pin and
+          # refuses a pin that would keep a stale line for a base that owes.
           {
             cat art/inputs.env
-            for b in $CI_IMAGE_BASES; do
+            for b in $OWING; do
               k=$(python3 scripts/ci-image.py key "$b")
-              docker buildx imagetools create -t "$REPO:$k-$TAG" \
-                "$REPO:$k-$TAG-amd64" "$REPO:$k-$TAG-arm64"
-              d=$(docker buildx imagetools inspect "$REPO:$k-$TAG" \
+              t=$(python3 scripts/ci-image.py tag "$b")
+              docker buildx imagetools create -t "$REPO:$k-$t" \
+                "$REPO:$k-$t-amd64" "$REPO:$k-$t-arm64"
+              d=$(docker buildx imagetools inspect "$REPO:$k-$t" \
                     --format '{{json .Manifest}}' | jq -r .digest)
               echo "CI_IMAGE_$k=$REPO@$d"
               # One `arch=fp` word per file, one file per arch.
@@ -367,7 +383,7 @@ jobs:
               echo "CI_IMAGE_SOURCE_HASH_$k=$(python3 scripts/ci-image.py \
                 source-hash "$b")"
             done
-            if [ "$PACKAGER_IMAGE_ENABLED" = 1 ]; then
+            if [ "$PACKAGER_IMAGE_ENABLED" = 1 ] && [ "$PACKAGER_OWES" = 1 ]; then
               # One multi-arch index over the two arches, as the CI image's.
               docker buildx imagetools create -t "$PREPO:packager-$TAG" \
                 "$PREPO:packager-$TAG-amd64" "$PREPO:packager-$TAG-arm64"
@@ -380,7 +396,8 @@ jobs:
               echo "CI_PACKAGER_SOURCE_HASH=$(python3 scripts/ci-image.py \
                 packager-source-hash)"
             fi
-          } | python3 scripts/ci-image.py write-pin --out new-pin.env
+          } | python3 scripts/ci-image.py assemble --owing "$OWING" \
+                --packager-owes "$PACKAGER_OWES" --out new-pin.env
           python3 scripts/ci-image.py changed --new new-pin.env >> "$GITHUB_OUTPUT"
           cat new-pin.env
           cat new-pin.env >> "$GITHUB_STEP_SUMMARY"

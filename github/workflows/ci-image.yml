@@ -73,7 +73,6 @@ jobs:
     outputs:
       matrix: ${{ steps.cfg.outputs.matrix }}
       repo: ${{ steps.cfg.outputs.repo }}
-      groups: ${{ steps.cfg.outputs.groups }}
       smoke: ${{ steps.cfg.outputs.smoke }}
       landing: ${{ steps.cfg.outputs.landing }}
       ci_workflow: ${{ steps.cfg.outputs.ci_workflow }}
@@ -119,6 +118,11 @@ jobs:
           make -s ci-image-config >> "$GITHUB_OUTPUT"
           bases=$(make -s ci-image-config | sed -n 's/^bases=//p')
           export CI_IMAGE_BASES="$bases"
+          # One declaration of each base's groups, read by the build (the
+          # matrix below) and by the per-base source hashes alike.
+          CI_IMAGE_GROUPS=$(make -s ci-image-config | sed -n 's/^groups=//p')
+          CI_IMAGE_BASE_GROUPS=$(make -s ci-image-config | sed -n 's/^base_groups=//p')
+          export CI_IMAGE_GROUPS CI_IMAGE_BASE_GROUPS
           # Where a refresh reads each base's digest from (#139); empty is
           # Docker Hub, as before.
           CI_IMAGE_BASE_REGISTRY=$(make -s ci-image-config | sed -n 's/^base_registry=//p')
@@ -139,9 +143,9 @@ jobs:
           matrix=$({
           for b in $bases; do
             for a in amd64:ubuntu-latest arm64:ubuntu-24.04-arm; do
-              printf '{"base":"%s","key":"%s","arch":"%s","runs_on":"%s"}\n' \
+              printf '{"base":"%s","key":"%s","arch":"%s","runs_on":"%s","groups":"%s"}\n' \
                 "$b" "$(python3 scripts/ci-image.py key "$b")" \
-                "${a%%:*}" "${a#*:}"
+                "${a%%:*}" "${a#*:}" "$(python3 scripts/ci-image.py groups "$b")"
             done
           done
           } | jq -sc '{include: .}')
@@ -195,7 +199,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           # Not GROUPS: bash's GROUPS is a builtin array of the user's gids,
           # so `$GROUPS` would expand to a gid and install no group at all.
-          IMAGE_GROUPS: ${{ needs.resolve.outputs.groups }}
+          IMAGE_GROUPS: ${{ matrix.groups }}
           KEY: ${{ matrix.key }}
           ARCH: ${{ matrix.arch }}
         run: |
@@ -340,6 +344,9 @@ jobs:
           set -euo pipefail
           CI_IMAGE_BASES=$(make -s ci-image-config | sed -n 's/^bases=//p')
           export CI_IMAGE_BASES
+          CI_IMAGE_GROUPS=$(make -s ci-image-config | sed -n 's/^groups=//p')
+          CI_IMAGE_BASE_GROUPS=$(make -s ci-image-config | sed -n 's/^base_groups=//p')
+          export CI_IMAGE_GROUPS CI_IMAGE_BASE_GROUPS
           {
             cat art/inputs.env
             for b in $CI_IMAGE_BASES; do
@@ -353,8 +360,9 @@ jobs:
               mapfile -t fps < <(cat "art/fp-$k-"*)
               echo "CI_IMAGE_FINGERPRINT_$k=$(python3 scripts/ci-image.py \
                 join-fingerprint "${fps[@]}")"
+              echo "CI_IMAGE_SOURCE_HASH_$k=$(python3 scripts/ci-image.py \
+                source-hash "$b")"
             done
-            echo "CI_IMAGE_SOURCE_HASH=$(python3 scripts/ci-image.py source-hash)"
             if [ "$PACKAGER_IMAGE_ENABLED" = 1 ]; then
               # One multi-arch index over the two arches, as the CI image's.
               docker buildx imagetools create -t "$PREPO:packager-$TAG" \

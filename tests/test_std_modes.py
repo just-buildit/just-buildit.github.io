@@ -574,6 +574,14 @@ class AdopterModes(unittest.TestCase):
                 self.assertTrue(marker.exists(), "never reached update-index")
                 os.killpg(proc.pid, sig)
                 proc.wait(timeout=HANG_SECONDS)
+                # make can exit before its recipe shell has finished its trap
+                # (a broken pipe does not make it wait), so give the cleanup
+                # a few seconds rather than racing it.
+                lock = self.app / ".git" / "index.lock"
+                end = time.monotonic() + 10
+                while (lock.exists() or os.listdir(scratch)) \
+                        and time.monotonic() < end:
+                    time.sleep(0.05)
                 self.assertFalse(
                     (self.app / ".git" / "index.lock").exists(),
                     f"{sig.name} left index.lock behind",

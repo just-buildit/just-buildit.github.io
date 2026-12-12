@@ -116,9 +116,9 @@ _std_vendor_src = case "x$$f" in \
 # Pages, which carries no file modes, so content is the one thing both ends
 # hold. mirror.yml's "Set modes from content" step repeats the `#!` rule;
 # change both. Sets `want` (what the content says) and `have` (what the repo
-# holds), `x` or `-`. `have` is read from the git index, because a Windows checkout
-# may run with core.fileMode=false and the filesystem then says nothing true
-# about the mode. An UNTRACKED file has no index entry, and its filesystem
+# holds), `x` or `-`. `have` is read from the git index, because a Windows
+# checkout may run with core.fileMode=false and the filesystem then says
+# nothing true about the mode. An UNTRACKED file has no index entry, and its filesystem
 # bit cannot be trusted either: on an all-executable mount (WSL on /mnt/c,
 # some network shares) chmod cannot clear it, so a comparison could never
 # pass (#296). `have` is then `?`: the mode is not checked until the file is

@@ -118,6 +118,10 @@ class AdopterModes(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            # make's messages carry an em dash; the Windows default codec
+            # (cp1252) cannot decode it and the reader thread dies.
+            encoding="utf-8",
+            errors="replace",
             timeout=120,
         )
 
@@ -271,6 +275,64 @@ class AdopterModes(unittest.TestCase):
                     check=True,
                 ).stdout[0]
                 self.assertEqual(tag, "h" if len(flags) == 1 else "s", out)
+
+    def tree_state(self) -> tuple[dict[str, bytes], str, str]:
+        """Every vendored file's bytes, ``git status`` and the index."""
+        names = ("standard.mk", "tool.sh", "plain.txt")
+        files = {n: (self.app / n).read_bytes() for n in names}
+        status, index = (
+            subprocess.run(
+                ["git", "-C", str(self.app), *args],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for args in (("status", "--porcelain"), ("ls-files", "-s"))
+        )
+        return files, status, index
+
+    def drift_canonical(self) -> None:
+        """Canonical now differs in every file, so each would be replaced."""
+        for name in ("standard.mk", "tool.sh", "plain.txt"):
+            with (self.canon / name).open("a") as fh:
+                fh.write("# changed upstream\n")
+
+    def test_a_failed_fetch_leaves_the_tree_untouched(self) -> None:
+        # #305: the walk wrote each file in place, so a fetch that failed
+        # after the first left files 1..N-1 replaced under a message saying
+        # the tree was not half-updated. Here the LAST file is gone upstream.
+        self.drift_canonical()
+        (self.canon / "plain.txt").unlink()
+        before = self.tree_state()
+        r = self.make("standard-update")
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("refusing to leave a", out)
+        self.assertEqual(self.tree_state(), before, out)
+
+    def test_a_broken_git_leaves_the_tree_untouched(self) -> None:
+        # #305: _std_mode ran after the first file was replaced, so a git
+        # failure (#302) left that file new and the rest old. The shim fails
+        # the one call that asks whether a path is tracked, as a safe.directory
+        # refusal would, and passes everything else through.
+        self.drift_canonical()
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        real = shutil.which("git")
+        assert real is not None
+        (shim / "git").write_text(
+            "#!/bin/sh\n"
+            'case "$*" in *error-unmatch*) echo "fatal: shim" >&2; exit 128 ;;'
+            " esac\n"
+            f'exec "{pathlib.PurePath(real).as_posix()}" "$@"\n'
+        )
+        (shim / "git").chmod(0o755)
+        before = self.tree_state()
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("git ls-files failed", out)
+        self.assertEqual(self.tree_state(), before, out)
 
     def test_a_broken_git_fails_instead_of_skipping(self) -> None:
         # #302: only exit 1 from `git ls-files --error-unmatch` means

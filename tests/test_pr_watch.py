@@ -167,6 +167,19 @@ def _runs_key(branch: str) -> str:
     )
 
 
+def _head_runs_key(sha: str) -> str:
+    return (
+        f"repos/{REPO}/actions/runs?head_sha={sha}"
+        "&event=pull_request&per_page=50"
+    )
+
+
+# The #94 shape: the head's `pull_request` run, waiting for approval. A list
+# response's fields that matter here; the id is the #1809 head's run.
+def _held(run: dict) -> dict:
+    return dict(run, status="completed", conclusion="action_required")
+
+
 # What gh said, as {"stderr", "rc"}: see the module docstring.
 OLD_GH = (
     "gh version 2.46.0 (2025-01-13 Debian 2.46.0-3)\n"
@@ -241,14 +254,23 @@ class FakeGh(unittest.TestCase):
         return d
 
     def watch(
-        self, stuck: bool = False, **extra: object
+        self,
+        stuck: bool = False,
+        held: bool = False,
+        gate: str | None = None,
+        **extra: object,
     ) -> subprocess.CompletedProcess[str]:
         """Run the real loop: PR open, every OTHER workflow's check green.
 
-        ``extra`` adds db entries -- a ``version``, or a ``fail:<read>``.
+        ``held`` puts the head's run at ``action_required``; ``gate`` sets
+        GATE. ``extra`` adds db entries -- a ``version``, ``checks``, or a
+        ``fail:<read>``.
         """
         new = copy.deepcopy(NEW_1809)
         db = self.db(B1809, [new, OLD_1809], {new["id"]: 0 if stuck else 9})
+        db[_head_runs_key(new["head_sha"])] = {
+            "workflow_runs": [_held(new)] if held else [new]
+        }
         db["pr"] = {
             "state": "OPEN",
             "headRefOid": new["head_sha"],
@@ -257,6 +279,9 @@ class FakeGh(unittest.TestCase):
         db["checks"] = [{"name": "Docker image", "bucket": "pass"}]
         db.update(extra)
         env = self.env(db)
+        env.pop("GATE", None)
+        if gate is not None:
+            env["GATE"] = gate
         env.update(
             REPO=REPO,
             PATH=f"{self.bindir}{os.pathsep}{env['PATH']}",
@@ -422,6 +447,7 @@ READS = [
     "pr:headRefName",
     f"{_runs_key(B1809)}:",
     f"repos/{REPO}/actions/runs/{NEW_1809['id']}/jobs:",
+    f"{_head_runs_key(NEW_1809['head_sha'])}:",
     "checks:name",
     "checks:bucket",
     "checks:name,bucket",
@@ -498,6 +524,91 @@ class GhCannotAnswer(FakeGh):
         )
         self.assertIn(WAITING, r.stdout)
         self.assertNotIn("gh exited", r.stdout)
+
+
+class GateAndApproval(FakeGh):
+    """just-buildit.github.io#324: never green before the gate reported, or
+    while the head's run waits for approval (#94)."""
+
+    GATE = "CI passed"
+
+    def test_quick_checks_alone_are_not_green_when_a_gate_is_required(
+        self,
+    ) -> None:
+        """The doppler shape: four `CI image` checks settled, CI not yet
+        started. Sabotage: drop the gate_present condition."""
+        r = self.watch(
+            gate=self.GATE,
+            checks=[
+                {"name": f"CI image {i}", "bucket": "pass"} for i in range(4)
+            ],
+        )
+        self.assertNotIn("settled green", r.stdout)
+        self.assertIn(f"'{self.GATE}' has not reported", r.stdout)
+        self.assertIn(WAITING, r.stdout)
+
+    def test_the_gate_settled_green_is_green(self) -> None:
+        r = self.watch(
+            gate=self.GATE,
+            checks=[
+                {"name": "CI image", "bucket": "pass"},
+                {"name": self.GATE, "bucket": "pass"},
+            ],
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("all 2 checks settled green", r.stdout)
+
+    def test_a_gate_named_inside_another_name_is_not_the_gate(self) -> None:
+        """A whole-line match: `CI passed (push)` is not `CI passed`."""
+        r = self.watch(
+            gate=self.GATE,
+            checks=[{"name": f"{self.GATE} (push)", "bucket": "pass"}],
+        )
+        self.assertNotIn("settled green", r.stdout)
+
+    def test_no_gate_required_reads_as_before(self) -> None:
+        r = self.watch(gate="")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.reads(), READS)
+
+    def test_action_required_runs_names_the_held_run(self) -> None:
+        new = NEW_1809
+        env = self.env(
+            {_head_runs_key(new["head_sha"]): {
+                "workflow_runs": [_held(new), dict(new, id=1, name="Docs")]
+            }}
+        )
+        r = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$1"; action_required_runs "$2" "$3"',
+                "pr-watch-test",  # $0: NOT the script, or it runs main
+                str(SCRIPT),
+                REPO,
+                new["head_sha"],
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"approval {new['id']} CI"])
+
+    def test_a_held_head_is_reported_once_and_never_green(self) -> None:
+        """Sabotage: drop the `held` condition before the verdict."""
+        r = self.watch(
+            held=True,
+            gate="",
+            checks=[{"name": "CI image", "bucket": "pass"}],
+        )
+        self.assertNotIn("settled green", r.stdout)
+        self.assertIn("waiting for approval", r.stdout)
+        self.assertIn(
+            f"https://github.com/{REPO}/actions/runs/{NEW_1809['id']}",
+            r.stdout,
+        )
+        self.assertIn(WAITING, r.stdout)
 
 
 if __name__ == "__main__":

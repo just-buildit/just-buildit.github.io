@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+from unittest import mock
 import os
 import pathlib
 import re
@@ -828,3 +829,115 @@ class TestOptIn(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheAptSnapshots(_Tree):
+    """Per-base apt snapshots (#315): a new base picks its own, the existing
+    bases keep the pinned global one, refresh converges, and a stray, malformed
+    or redundant override is refused."""
+
+    G = "20261002T000000Z"
+    NOW = "20261212T120000Z"
+    OLD_OVERRIDE = "20261115T000000Z"
+    ALL = "ubuntu:24.04 ubuntu:22.04 ubuntu:26.10"
+
+    def _ci_image(self):
+        spec = importlib.util.spec_from_file_location("ci_image_t", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _plan(self, pin, refresh=False, bases=ALL):
+        mod = self._ci_image()
+        with mock.patch.dict(os.environ, {"CI_IMAGE_BASES": bases}):
+            return mod.snapshot_plan(pin, refresh, self.NOW)
+
+    def test_adding_a_base_leaves_existing_lines_byte_identical(self):
+        """The new base gets its own snapshot line, placed above its digest;
+        removing its lines from the pin leaves the old pin's bytes intact.
+        Sabotage: plan ignores the pin for existing bases, and they get
+        overrides, so the plan assertion below goes red."""
+        self.write_pin(GOOD)
+        before = (self.root / ".github/ci-images.env").read_text()
+        plan = self._plan(GOOD)
+        self.assertEqual(plan["CI_APT_SNAPSHOT"], self.G)
+        self.assertEqual(plan["CI_APT_SNAPSHOT_2610"], self.NOW)
+        self.assertNotIn("CI_APT_SNAPSHOT_2404", plan)
+        self.assertNotIn("CI_APT_SNAPSHOT_2204", plan)
+        new = {
+            **GOOD, **plan,
+            "CI_BASE_2610": f"ubuntu:26.10@{D}",
+            "CI_IMAGE_2610": f"ghcr.io/o/r-ci@{D}",
+            "CI_IMAGE_FINGERPRINT_2610": "a" * 64,
+            "CI_IMAGE_SOURCE_HASH_2610": "e" * 64,
+        }
+        self.env_extra = {"CI_IMAGE_BASES": self.ALL}
+        try:
+            r = self.run_script(
+                "write-pin", "--out", "new.env",
+                stdin="".join(f"{k}={v}\n" for k, v in new.items()))
+        finally:
+            self.env_extra = {}
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = (self.root / "new.env").read_text().splitlines()
+        added = [ln for ln in after if "2610" in ln.split("=")[0]]
+        self.assertEqual(
+            [ln for ln in after if "2610" not in ln.split("=")[0]],
+            before.splitlines(),
+            "adding a base changed an existing pin line")
+        i = after.index(f"CI_APT_SNAPSHOT_2610={self.NOW}")
+        self.assertEqual(after[i + 1].split("=")[0], "CI_BASE_2610",
+                         "the override is not above its base's digest")
+        self.assertEqual(len(added), 5)
+
+    def test_a_first_build_shares_one_snapshot(self):
+        """No pinned global: every base takes the one fresh date, so no
+        override is needed and none is written."""
+        plan = self._plan({})
+        self.assertEqual(plan, {"CI_APT_SNAPSHOT": self.NOW})
+
+    def test_the_local_build_reads_its_override(self):
+        """`snapshot` reads the environment the inputs were sourced into:
+        the new base gets its override, the others the global.
+        Sabotage: snapshot_for ignores the override, and the 26.10 assertion
+        goes red."""
+        self.env_extra = {
+            "CI_IMAGE_BASES": self.ALL,
+            "CI_APT_SNAPSHOT": self.G,
+            "CI_APT_SNAPSHOT_2610": self.NOW,
+        }
+        try:
+            r = self.run_script("snapshot", "ubuntu:26.10")
+            self.assertEqual(r.stdout.strip(), self.NOW, r.stderr)
+            r = self.run_script("snapshot", "ubuntu:24.04")
+            self.assertEqual(r.stdout.strip(), self.G, r.stderr)
+        finally:
+            self.env_extra = {}
+
+    def test_refresh_converges_and_drops_overrides(self):
+        """A refresh moves the global key and drops every override, so every
+        base converges on one date. Sabotage: refresh keeps the pinned
+        override, and the plan keeps it."""
+        pin = {
+            **GOOD,
+            "CI_BASE_2610": f"ubuntu:26.10@{D}",
+            "CI_APT_SNAPSHOT_2610": self.OLD_OVERRIDE,
+        }
+        plan = self._plan(pin, refresh=True)
+        self.assertEqual(plan, {"CI_APT_SNAPSHOT": self.NOW})
+
+    def test_a_stray_malformed_or_equal_override_is_refused(self):
+        """write-pin refuses an override for no listed base, a value that is
+        not a timestamp, and one equal to the global snapshot. Sabotage:
+        _overrides does nothing, and the refusals below go red."""
+        cases = {
+            "stray key": {**GOOD, "CI_APT_SNAPSHOT_9999": self.NOW},
+            "malformed": {**GOOD, "CI_APT_SNAPSHOT_2404": "2026-11-15"},
+            "equal to global": {**GOOD, "CI_APT_SNAPSHOT_2404": self.G},
+        }
+        for name, values in cases.items():
+            with self.subTest(case=name):
+                r = self.write_pin(values)
+                self.assertNotEqual(r.returncode, 0, "accepted")
+                self.assertIn("refusing to write CI_APT_SNAPSHOT_", r.stderr)
+

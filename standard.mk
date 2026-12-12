@@ -2471,11 +2471,12 @@ ci-image-config: ## Print the CI image settings as KEY=VALUE (plumbing)
 ci-image-build: ## [BASE=<image>] Build a CI image locally from the pinned inputs
 	@base='$(or $(BASE),$(firstword $(CI_IMAGE_BASES)))'; \
 	 k=$$($(_std_ci_image) key "$$base"); \
-	 eval "$$($(_std_ci_image) inputs)"; \
+	 eval "$$($(_std_ci_image) inputs | sed 's/^/export /')"; \
 	 ref=$$($(_std_ci_image) source "$$(eval echo "\$$CI_BASE_$$k")"); \
+	 snap=$$($(_std_ci_image) snapshot "$$base"); \
 	 groups=$$($(_std_ci_image) groups "$$base"); \
 	 docker buildx build --load -f docker/ci.Dockerfile \
-	   --build-arg BASE="$$ref" --build-arg APT_SNAPSHOT="$$CI_APT_SNAPSHOT" \
+	   --build-arg BASE="$$ref" --build-arg APT_SNAPSHOT="$$snap" \
 	   --build-arg JB_VERSION="$$CI_JB_VERSION" \
 	   --build-arg JB_SHA256="$$CI_JB_SHA256" \
 	   --build-arg CI_IMAGE_GROUPS="$$groups" \

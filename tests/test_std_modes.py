@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -197,12 +198,54 @@ class AdopterModes(unittest.TestCase):
                 r = self.make(target, shim)
                 out = r.stdout + r.stderr
                 self.assertEqual(r.returncode, 0, out)
-                self.assertIn("mode NOT checked on 1 untracked", out)
+                # #300: the count says what was compared, and the skipped
+                # file is named rather than counted as a match.
+                self.assertIn("mode compared on 2 of 3", out)
+                self.assertRegex(out, r"NOT checked on\s+1 untracked.*plain\.txt")
                 # Without the `have != ?` guard the update runs a doomed
                 # `git update-index --cacheinfo` and then claims the mode
                 # changed; the exit code above is the second witness.
                 self.assertNotIn("cacheinfo", out)
                 self.assertNotIn("mode    plain.txt", out)
+
+    def test_intent_to_add_is_skipped_not_staged_empty(self) -> None:
+        # #299: an intent-to-add entry holds the empty blob, so rewriting its
+        # mode with --cacheinfo staged a 0-byte file (status ' A' -> 'AM').
+        # It is treated as untracked: named, not touched.
+        self.git("rm", "-q", "--cached", "tool.sh")
+        self.git("add", "-N", "tool.sh")
+        before = self.entry("tool.sh")
+        for target in ("standard-check", "standard-update"):
+            with self.subTest(target=target):
+                r = self.make(target)
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, out)
+                self.assertRegex(out, r"NOT checked on\s+1 untracked.*tool\.sh")
+                self.assertEqual(self.entry("tool.sh"), before, out)
+        status = subprocess.run(
+            ["git", "-C", str(self.app), "status", "--porcelain", "tool.sh"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertTrue(status.startswith(" A"), status)
+
+    def test_update_keeps_skip_worktree(self) -> None:
+        # #299: --cacheinfo rewrites the whole entry and dropped
+        # skip-worktree, which the old --chmod kept.
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        self.git("update-index", "--skip-worktree", "tool.sh")
+        r = self.make("standard-update")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.modes()["tool.sh"], "100755", out)
+        tags = subprocess.run(
+            ["git", "-C", str(self.app), "ls-files", "-t", "tool.sh"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertTrue(tags.startswith("S "), f"skip-worktree lost: {tags}")
 
     def test_a_broken_git_fails_instead_of_skipping(self) -> None:
         # #302: only exit 1 from `git ls-files --error-unmatch` means
@@ -216,6 +259,39 @@ class AdopterModes(unittest.TestCase):
                 out = r.stdout + r.stderr
                 self.assertNotEqual(r.returncode, 0, out)
                 self.assertIn("git ls-files failed", out)
+
+
+class RuleAgreement(unittest.TestCase):
+    """The ``#!`` rule is written twice; this is the gate that they agree.
+
+    ``_std_mode`` (standard.mk) decides ``want`` from a file's first two
+    bytes, and mirror.yml's "Set modes from content" step applies the same
+    rule when it writes the files the mirror serves. The macro reads the git
+    index and the mirror has none, so they cannot share code (#301); a
+    comment saying "change both" is not a gate, this is.
+    """
+
+    CONDITION = re.compile(r"\[ \"[^\]]*head -c2[^\]]*\]")
+
+    def condition(self, path: pathlib.Path, make_escapes: bool) -> str:
+        text = path.read_text(encoding="utf-8")
+        found = self.CONDITION.findall(text)
+        self.assertEqual(
+            len(found), 1, f"{path.name}: expected one #! test, got {found}"
+        )
+        cond = found[0]
+        if make_escapes:
+            # In a make recipe `$$` is `$` and `\#` is `#`.
+            cond = cond.replace("$$", "$").replace("\\#", "#")
+        return cond
+
+    def test_mirror_and_std_mode_test_the_same_bytes(self) -> None:
+        std = self.condition(STD, True)
+        mirror = self.condition(
+            ROOT / ".github" / "workflows" / "mirror.yml", False
+        )
+        self.assertEqual(std, mirror)
+        self.assertIn("'#!'", std)
 
 
 class CanonicalModes(unittest.TestCase):

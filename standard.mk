@@ -2845,9 +2845,12 @@ standard-files: ## Print standard.mk and every vendored file (plumbing)
 #
 # dash skips an EXIT trap on a fatal signal, so each signal exits by hand. The
 # cleanup ignores signals first (a second one during it would make dash
-# abandon it, leaving the lock), removes the lock before the slower stage, and
-# clears what it removed so it can run twice. Creating the lock and owning it
-# is one step, with signals ignored, so no empty lock is left unowned.
+# abandon it, and removes the lock before the slower stage. lock_owned is not
+# cleared after the lock goes (the cleanup, or the final rename): the cleanup
+# runs once, from the EXIT trap only, with signals ignored, and nothing
+# between the final rename and `trap - EXIT` can exit, so nothing could read
+# it again. Creating the lock and owning it is one step, with signals
+# ignored, so no empty lock is left unowned.
 #
 # A pass that replaced standard.mk re-runs in a FRESH make, which re-parses
 # it: the list was parsed from the OLD one, so a canonical that adds a
@@ -2871,7 +2874,7 @@ standard-update: ## Re-fetch every vendored file from canonical
 	traps_on() { trap 'exit 130' INT; trap 'exit 143' TERM; \
 	             trap 'exit 129' HUP; trap 'exit 141' PIPE; }; \
 	traps_off() { trap "" INT TERM HUP PIPE; }; \
-	trap 'traps_off; if [ -n "$$lock_owned" ]; then rm -f "$$lock"; lock_owned=; fi; rm -rf "$$stage"' EXIT; \
+	trap 'traps_off; if [ -n "$$lock_owned" ]; then rm -f "$$lock"; fi; rm -rf "$$stage"' EXIT; \
 	traps_on; \
 	i=0; : > "$$stage/plan"; \
 	for f in $$_STD_FILES; do \
@@ -2951,7 +2954,7 @@ standard-update: ## Re-fetch every vendored file from canonical
 	done < "$$stage/plan"; \
 	if [ -n "$$lock_owned" ]; then \
 	    traps_off; \
-	    mv "$$lock" "$$idx" || exit 1; lock_owned=; \
+	    mv "$$lock" "$$idx" || exit 1; \
 	fi; \
 	cat "$$stage/msgs"; \
 	rm -rf "$$stage"; trap - EXIT INT TERM HUP PIPE; \

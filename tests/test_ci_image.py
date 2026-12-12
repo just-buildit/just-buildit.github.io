@@ -954,6 +954,20 @@ class TestTheRecipes(unittest.TestCase):
         self.assertEqual(owing.stdout.splitlines(),
                          ["owing=", "packager_owes=0"])
 
+    def test_owing_that_fails_prints_no_owing_line(self):
+        """When the script fails, `ci-image-owing` must exit nonzero and print
+        no `owing=` line: the workflow reads that line, so an empty or partial
+        answer would read as "nothing owes". The script is made to fail by
+        clearing the base list, so it refuses ("CI_IMAGE_BASES is empty").
+        Sabotage: the recipe's `|| exit 1` is replaced by the old printf form,
+        and the recipe exits 0 with an empty `owing=`; this test goes red."""
+        self._write_pin(self._pin_values())
+        r = self.make("ci-image-owing", "CI_IMAGE_BASES=")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("owing=", r.stdout)
+        self.assertNotIn("packager_owes=", r.stdout)
+
+
     def test_the_workflow_environment_gives_the_same_answers(self):
         """The steps that eval `make -s ci-image-env` compute the same source
         hashes make does: the check passes under the workflow's environment

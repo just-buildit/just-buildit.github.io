@@ -52,6 +52,20 @@
 # or not authenticated stops at once, naming the fix, and any other error
 # is named while it waits. A failed read is never a verdict, green or not.
 #
+# A fifth: green before the gate exists (just-buildit.github.io#324). A push
+# that touches the CI image's inputs adds four quick `CI image` checks, and
+# they settled green while the CI run had not started: "every check settled"
+# was about the checks that happened to exist. So GATE names the check that
+# must be AMONG them before the watch says green (`make pr-watch` passes
+# PR_WATCH_GATE, by default the ruleset's CI_CHECK_NAME); empty requires
+# none, as before.
+#
+# A sixth: a head whose `pull_request` run is waiting for approval. A head
+# pushed with GITHUB_TOKEN gets a run that sits at `action_required` (#94)
+# and starts no job, so the gate never reports. `action_required_runs` names
+# each such run, once, with where to approve it, and the watch never reports
+# green while one holds. REPORT-ONLY, as for the stuck runs.
+#
 # Advisory checks that must not block a merge are named in ADVISORY (a
 # comma-separated list of check names, default `codecov/patch`). They are
 # reported but never fatal.
@@ -68,6 +82,7 @@
 # Usage:  make pr-watch PR=<n>            # the way to run it
 #         scripts/pr-watch.sh <pr-number>
 #         REPO=owner/name ADVISORY="codecov/patch,..." scripts/pr-watch.sh <n>
+#         GATE="CI passed" scripts/pr-watch.sh <n>   # require the gate check
 # Exit:   0 settled green (or merged) · 1 real failure · 2 no verdict:
 #         timed out, or gh cannot answer (missing, too old, not authenticated)
 # Needs:  gh >= 2.50.0, the first with `gh pr checks --json` (cli/cli#9079)
@@ -205,6 +220,37 @@ report_stuck() {
   echo "    gh api -X POST repos/$repo/actions/runs/$old/force-cancel"
 }
 
+# action_required_runs REPO SHA -- one line per `pull_request` run on SHA
+# that waits for approval: "approval <run id> <workflow>". The `approval`
+# word keeps these lines apart from stuck_runs' in the reported list.
+# A failed read returns gh's exit code, as stuck_runs does.
+action_required_runs() {
+  local repo="$1" sha="$2"
+  [ -n "$sha" ] || return 0
+  q api "repos/$repo/actions/runs?head_sha=$sha&event=pull_request&per_page=50" \
+    --jq '.workflow_runs[] | select(.conclusion == "action_required")
+          | "approval \(.id) \(.name)"'
+}
+
+# report_action_required REPO LINE -- what to do about one such run.
+report_action_required() {
+  local repo="$1" word id name
+  read -r word id name <<<"$2"
+  echo "::warning:: run $id ($name) on the head is waiting for approval"
+  echo "  (action_required): its jobs have not started, so its checks,"
+  echo "  the gate among them, cannot report. A head pushed with"
+  echo "  GITHUB_TOKEN gets this (just-buildit.github.io#94). Approve it at"
+  echo "    https://github.com/$repo/actions/runs/$id"
+  echo "  or push the head again as a person or the repin App."
+}
+
+# gate_present NAMES -- is GATE among NAMES (one check name a line)? With
+# GATE empty nothing is required, so it is always present.
+gate_present() {
+  [ -z "${GATE:-}" ] && return 0
+  grep -Fxq -- "$GATE" <<<"$1"
+}
+
 # Sourced (the tests do), the functions above are all there is.
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
@@ -278,6 +324,17 @@ while :; do
     reported="$reported"$'\n'"$line"
   done <<<"$stuck"
 
+  # The #94 shape: a run on the head waiting for approval. Reported once
+  # each, and it holds off a green verdict as a stuck run does.
+  held=$(action_required_runs "$REPO" "$sha") \
+    || { gh_failed $? "look for runs awaiting approval"; continue; }
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    case $'\n'"$reported"$'\n' in *$'\n'"$line"$'\n'*) continue ;; esac
+    report_action_required "$REPO" "$line"
+    reported="$reported"$'\n'"$line"
+  done <<<"$held"
+
   # gh >= 2.50 answers an empty set with an error, which gh_failed
   # recognises; a gh that answers it with `[]` is caught here.
   n=$(q pr checks "$PR" -R "$REPO" --json name --jq 'length') \
@@ -313,6 +370,22 @@ while :; do
   if [ -n "$stuck" ]; then
     say "${n} checks settled, but a workflow is stuck (above) — not green"
     sleep "$INTERVAL"; continue
+  fi
+
+  if [ -n "$held" ]; then
+    say "${n} checks settled, but a run awaits approval (above) — not green"
+    sleep "$INTERVAL"; continue
+  fi
+
+  # The required gate must be one of the settled checks (#324). Read only
+  # when one is required, so a watch without GATE makes the reads it did.
+  if [ -n "${GATE:-}" ]; then
+    names=$(q pr checks "$PR" -R "$REPO" --json name --jq '.[].name') \
+      || { gh_failed $? "read the checks"; continue; }
+    if ! gate_present "$names"; then
+      say "${n} checks settled, but '$GATE' has not reported on ${sha:0:9} yet — waiting (not green)"
+      sleep "$INTERVAL"; continue
+    fi
   fi
 
   echo "#$PR: all $n checks settled green on ${sha:0:9}"

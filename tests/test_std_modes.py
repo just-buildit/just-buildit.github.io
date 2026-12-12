@@ -738,12 +738,12 @@ class AdopterModes(unittest.TestCase):
         over = {t: n for t, n in sizes.items() if n >= 8000}
         self.assertFalse(over, f"over the limit: {over}; worst: {worst}")
 
-    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
-    def test_a_second_signal_during_cleanup_still_removes_the_lock(
-        self,
-    ) -> None:
-        # U1: a signal that lands while the EXIT trap runs made dash
-        # abandon it. `rm` is slowed so the second one arrives mid-cleanup.
+    def interrupt_twice(self, slow_rm: pathlib.Path) -> pathlib.Path:
+        """Stop standard-update inside update-index, twice, 0.4 s apart.
+
+        The first signal starts the cleanup; ``slow_rm`` (a shim dir) slows
+        it so the second lands mid-cleanup. Returns the scratch TMPDIR.
+        """
         import signal
         import time
 
@@ -755,7 +755,6 @@ class AdopterModes(unittest.TestCase):
             "exec sleep 30; }",
             True,
         )
-        slow_rm = self.shim_dir("rm", "sleep 1", True)
         scratch = self.tmp / "tmpdir"
         scratch.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
@@ -777,12 +776,18 @@ class AdopterModes(unittest.TestCase):
         time.sleep(0.4)
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=HANG_SECONDS)
+        # make exits before its shell finishes the trap: let it settle.
+        time.sleep(2)
+        return scratch
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+    def test_a_second_signal_during_cleanup_still_removes_the_lock(
+        self,
+    ) -> None:
+        # U1: a signal that lands while the EXIT trap runs made dash
+        # abandon it. `rm` is slowed so the second one arrives mid-cleanup.
+        scratch = self.interrupt_twice(self.shim_dir("rm", "sleep 1", True))
         lock = self.app / ".git" / "index.lock"
-        end = time.monotonic() + 15
-        while (lock.exists() or os.listdir(scratch)) and (
-            time.monotonic() < end
-        ):
-            time.sleep(0.05)
         self.assertFalse(lock.exists(), "the second signal left index.lock")
         self.assertEqual(os.listdir(scratch), [], "and the stage")
 
@@ -794,6 +799,7 @@ class AdopterModes(unittest.TestCase):
         every mode and before the lock is taken.
         """
         self.need_an_index_edit()
+        before = self.tree_state()[0]
         done = (self.tmp / "mutated").as_posix()
         real = pathlib.PurePath(shutil.which("git") or "git").as_posix()
         shim = self.shim_dir(
@@ -807,6 +813,9 @@ class AdopterModes(unittest.TestCase):
         out = r.stdout + r.stderr
         self.assertNotEqual(r.returncode, 0, out)
         self.assertFalse((self.app / ".git" / "index.lock").exists(), out)
+        # Canonical drifted in every file, so each would have been replaced:
+        # the refusal comes before any file is touched.
+        self.assertEqual(self.tree_state()[0], before, out)
         return out
 
     def test_an_entry_made_intent_to_add_after_phase_1_is_refused(

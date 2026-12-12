@@ -2839,6 +2839,9 @@ standard-files: ## Print standard.mk and every vendored file (plumbing)
 # 4. Rename the lock over the index and only then report the mode changes.
 #    The rename is the commit point: signals are ignored from there, so an
 #    update that has succeeded is reported as one, not as 130 or 143.
+#    Exit 0 is guaranteed when the signal reaches only the recipe's shell. A
+#    terminal Ctrl-C also kills make, which then exits 130; the update is
+#    complete either way.
 #
 # dash skips an EXIT trap on a fatal signal, so each signal exits by hand. The
 # cleanup ignores signals first (a second one during it would make dash

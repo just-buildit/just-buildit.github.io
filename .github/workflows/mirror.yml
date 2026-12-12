@@ -73,6 +73,22 @@ jobs:
           cp "${tmp}"/jb/src/just_bashit/just-runit jbs/
           rm -rf "${tmp}"
 
+      # Fetches carry bytes, not modes: curl -o + mv and cp from a clone
+      # whose scripts are tracked at 100644 both write 644, which silently
+      # undid #291's 755 on all 18 jbs/*.sh (#294). Same rule as
+      # standard.mk's _std_mode: a file starting with #! is executable, any
+      # other is not. Every file this job wrote, and nothing else.
+      - name: Set modes from content (#289)
+        run: |
+          set -euo pipefail
+          for f in get-jb.sh get-jb.ps1 just-runit install-deps.sh jbs/*; do
+            if [ "$(head -c2 "$f")" = '#!' ]; then
+              chmod 755 "$f"
+            else
+              chmod 644 "$f"
+            fi
+          done
+
       # main is ruleset-protected (CI passed + standard.mk, bypass: org
       # admins only), so a direct push is refused (GH013). It was, every run
       # from 2026-09-20 on, which left jbs/ serving just-bashit as of

@@ -10,7 +10,7 @@
 - [just-makeit](https://github.com/just-buildit/just-makeit) (`jm`): scaffold and build Python C extensions — generates C, CMake, CPython bindings, type stubs, and tests from a manifest, so you write only the algorithm. Docs: https://just-buildit.github.io/just-makeit/
 - [just-buildit](https://github.com/just-buildit/just-buildit): a zero-dependency PEP 517 build backend for C extensions — you define the build, it packages the wheel. Docs: https://just-buildit.github.io/just-buildit/
 - [just-bashit](https://github.com/just-buildit/just-bashit): shfmt-conformant, bats-tested, shellcheck-linted shell libraries, tools, and templates. Docs: https://just-buildit.github.io/just-bashit/
-- jbx / just-runit (`jb`): the universal entrypoint and ephemeral script runner — `. <(curl -sSL https://just-buildit.github.io/get-jb.sh)`
+- jbx / just-runit (`jb`): the universal entrypoint and ephemeral script runner — Linux, macOS and WSL: `. <(curl -sSL https://just-buildit.github.io/get-jb.sh)`; native Windows (PowerShell 5.1 or 7): `irm https://just-buildit.github.io/get-jb.ps1 | iex`
 
 ## Packages
 

@@ -215,24 +215,39 @@ class AdopterModes(unittest.TestCase):
     def test_intent_to_add_is_skipped_not_staged_empty(self) -> None:
         # #299: an intent-to-add entry holds the empty blob, so rewriting its
         # mode with --cacheinfo staged a 0-byte file (status ' A' -> 'AM').
-        # It is treated as untracked: named, not touched.
-        self.git("rm", "-q", "-f", "--cached", "tool.sh")
-        self.git("add", "-N", "tool.sh")
-        before = self.entry("tool.sh")
-        for target in ("standard-check", "standard-update"):
-            with self.subTest(target=target):
-                r = self.make(target)
-                out = r.stdout + r.stderr
-                self.assertEqual(r.returncode, 0, out)
-                self.assertRegex(out, r"NOT checked on\s+1 untracked.*tool\.sh")
-                self.assertEqual(self.entry("tool.sh"), before, out)
-        status = subprocess.run(
-            ["git", "-C", str(self.app), "status", "--porcelain", "tool.sh"],
+        # It is treated as untracked: named, not touched. #307: also when the
+        # entry carries assume-unchanged or skip-worktree, which
+        # `git diff --diff-filter=A` does not report.
+        for extra in (None, "--assume-unchanged", "--skip-worktree"):
+            with self.subTest(extra=extra):
+                self.git("update-index", "--no-assume-unchanged",
+                         "--no-skip-worktree", "tool.sh")
+                self.git("rm", "-q", "-f", "--cached", "tool.sh")
+                self.git("add", "-N", "tool.sh")
+                if extra:
+                    self.git("update-index", extra, "tool.sh")
+                self.assertTrue(self.ita_flag_set("tool.sh"))
+                before = self.entry("tool.sh")
+                for target in ("standard-check", "standard-update"):
+                    r = self.make(target)
+                    out = r.stdout + r.stderr
+                    self.assertEqual(r.returncode, 0, out)
+                    self.assertRegex(
+                        out, r"NOT checked on\s+1 untracked.*tool\.sh"
+                    )
+                    self.assertEqual(self.entry("tool.sh"), before, out)
+                    self.assertTrue(self.ita_flag_set("tool.sh"), out)
+
+    def ita_flag_set(self, path: str) -> bool:
+        """Whether the index entry still carries intent-to-add (0x20000000)."""
+        out = subprocess.run(
+            ["git", "-C", str(self.app), "ls-files", "--debug", "--", path],
             capture_output=True,
             text=True,
             check=True,
         ).stdout
-        self.assertTrue(status.startswith(" A"), status)
+        flags = out.split("flags: ")[1].split()[0]
+        return bool(int(flags, 16) & 0x20000000)
 
     def test_update_keeps_skip_worktree(self) -> None:
         # #299: --cacheinfo rewrites the whole entry and dropped

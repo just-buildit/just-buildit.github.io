@@ -140,9 +140,12 @@ _std_have = have=?; \
         case "$$(git ls-files -s -- "$$f")" in 100755*) have=x ;; esac; \
         : "An intent-to-add entry (git add -N) holds the EMPTY blob, so a"; \
         : "mode change would stage a 0-byte file: treat it as untracked."; \
-        if [ -n "$$(git diff --name-only --diff-filter=A -- "$$f")" ]; then \
-            have=?; \
-        fi; \
+        : "Read from the entry's own flags (0x20000000, shown by --debug):"; \
+        : "git diff --diff-filter=A misses an ITA entry that also carries"; \
+        : "assume-unchanged or skip-worktree (issue 307). Measured on 2.25.1"; \
+        : "and 2.53.0 alike; 2.25 is the floor tested."; \
+        gflags=$$(git ls-files --debug -- "$$f" | sed -n 's/.*flags: //p'); \
+        if [ $$((0x$${gflags:-0} & 0x20000000)) -ne 0 ]; then have=?; fi; \
     elif [ "$$grc" != 1 ]; then \
         echo "ERROR: git ls-files failed on $$f (exit $$grc), so its mode"; \
         echo "  cannot be read: $$gerr"; \

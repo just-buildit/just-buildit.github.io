@@ -49,6 +49,12 @@ class MissingTmpdir(unittest.TestCase):
         # The mode follows the #! (#289): a script that starts with one must
         # be executable for standard-check to pass.
         (self.app / "get-jb.sh").chmod(0o755)
+        # standard.mk reads each file's mode from the git index and fails
+        # when git itself does (#302), so the adopter is a repository. The
+        # files stay untracked: these gates are about TMPDIR, not modes.
+        subprocess.run(
+            ["git", "-C", str(self.app), "init", "-q"], check=True, timeout=60
+        )
         # `override` makes the list exactly this one file: standard.mk adds
         # the scripts every repo vendors, which this canonical does not hold.
         (self.app / "Makefile").write_text(

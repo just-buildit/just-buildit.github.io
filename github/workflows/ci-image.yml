@@ -28,9 +28,12 @@ name: CI image
 # With the adopter's CI_IMAGE_APP_CLIENT_ID and CI_IMAGE_APP_PRIVATE_KEY
 # secrets, a GitHub App pushes it: an ordinary push, so the PR's own
 # `pull_request` run starts on the repin head with every gate live, and
-# nothing is dispatched. Without them GITHUB_TOKEN pushes it, and the
+# nothing is dispatched -- except on ci/repin-image under `branch` landing,
+# which has no PR. Without them GITHUB_TOKEN pushes it, and the
 # `pull_request` run that push starts sits at `action_required` (#94), so the
-# repin dispatches CI_IMAGE_CI_WORKFLOW on its branch as well.
+# repin dispatches CI_IMAGE_CI_WORKFLOW on its branch as well. Every dispatch
+# is made with GITHUB_TOKEN (`actions: write`): the App has no Actions
+# permission.
 
 on:
   schedule:
@@ -78,14 +81,10 @@ defaults:
 jobs:
   resolve:
     name: Resolve the inputs
-    # A push whose head is this workflow's own repin owes nothing: the pin it
-    # carries was built from that tree. The paths filter above already keeps
-    # a repin-only push out; this covers a person re-pushing the repin on top
-    # of an image-input change (doppler#3726). Every other job needs this one,
-    # so they skip with it.
-    if: >-
-      github.event_name != 'push' ||
-      !startsWith(github.event.head_commit.message, 'chore(ci): repin the CI image')
+    # No guard on a head that is the repin itself: the paths filter keeps a
+    # repin-only push out, and any other push is judged by ci-image-owing,
+    # which owes nothing when the pin holds. A guard keyed on the head
+    # subject would skip a rebase that brings input changes under the repin.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -314,9 +313,9 @@ jobs:
       (needs.packager.result == 'success' || needs.packager.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # GITHUB_TOKEN's, for the push and PR when the App is absent, and for
-    # the dispatch (`actions: write`), which the App path skips but the
-    # fallback still makes.
+    # GITHUB_TOKEN's: the push and PR when the App is absent, and EVERY
+    # dispatch (`actions: write`), App or not -- the App token carries only
+    # contents and pull-requests.
     permissions:
       contents: write
       packages: write
@@ -330,7 +329,13 @@ jobs:
       # BEFORE checkout, and checkout takes it: checkout writes its token into
       # the remote's config, and `git push` uses that, not GH_TOKEN. Checked
       # out with GITHUB_TOKEN, the App's push would quietly be GITHUB_TOKEN's
-      # (#324). Scoped to this repository alone.
+      # (#324).
+      #
+      # Scoped to this repository by giving NEITHER `owner` nor
+      # `repositories`: the action's default. Setting `owner` with an empty
+      # `repositories` widens to every repository of the installation. Only
+      # the two permissions the step uses, since the tip's Makefile runs with
+      # this token in .git/config; the dispatch is GITHUB_TOKEN's.
       - name: Mint the App token the repin is pushed with
         id: app
         if: env.HAS_APP == 'true'
@@ -338,8 +343,8 @@ jobs:
         with:
           client-id: ${{ secrets.CI_IMAGE_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_IMAGE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - uses: actions/checkout@v7.0.1
         with:
@@ -416,12 +421,17 @@ jobs:
       # Where the repin goes, and who pushes it (#324):
       #
       # - a person's branch: committed on the branch's CURRENT tip and pushed
-      #   without -f, so a push made while the image built is never thrown
-      #   away. If the tip moved, the pin is still landed when it is right
-      #   there -- the tip's pin file is the one this run started from, and
-      #   `make ci-image-check` passes with the new pin on the tip's sources.
-      #   Otherwise the run stops GREEN, saying why: the newer push owns the
-      #   repin, and its own run (or the next image-input push) makes it.
+      #   without -f, App or not, so a push made while the image built is
+      #   never thrown away. If the tip moved since the built sha:
+      #   - its pin file differs: someone repinned it. Stop GREEN, saying
+      #     so; that pin is theirs, and ci-image-check on the PR judges it.
+      #   - otherwise the new pin goes on the tip only if `make
+      #     ci-image-check` passes there. If it fails, RED: a push that
+      #     touched image inputs would have cancelled this run through the
+      #     concurrency group, so a tip that moved by any other push and
+      #     still fails has no run coming that fixes it.
+      #   A tip that moves AGAIN between the fetch and the push is a
+      #   non-fast-forward rejection: red, and nothing is overwritten.
       # - the default branch (a schedule or dispatch): ci/repin-image, this
       #   workflow's OWN branch, rebuilt from the default branch every time,
       #   so -f stays there and nowhere else.
@@ -430,10 +440,12 @@ jobs:
       # or the repin PR opened below, starts its own `pull_request` run, and
       # a dispatch would only run the matrix a second time. ci/repin-image
       # under `branch` landing has no PR, so it is dispatched either way.
+      # Every dispatch is GITHUB_TOKEN's: the App has no Actions permission.
       - name: Land the repin
         if: steps.pin.outputs.changed == '1'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          DISPATCH_TOKEN: ${{ github.token }}
           VIA_APP: ${{ steps.app.outputs.token != '' }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           OWING: ${{ needs.resolve.outputs.owing }}
@@ -444,7 +456,8 @@ jobs:
         run: |
           set -euo pipefail
           eval "$(make -s ci-image-env)"
-          # A stop that is not a failure: the repin belongs to a newer push.
+          # A stop that is not a failure: the branch carries someone else's
+          # repin, and that pin is theirs to answer for.
           stop() {
             echo "::notice::repin not landed: $1"
             echo "Repin not landed: $1" >> "$GITHUB_STEP_SUMMARY"
@@ -491,8 +504,13 @@ jobs:
               esac
               git checkout -q --detach "$tip"
               cp new-pin.env .github/ci-images.env
-              make -s ci-image-check \
-                || stop "the image built from ${GITHUB_SHA::9} is not ${tip::9}'s"
+              if ! make -s ci-image-check; then
+                echo "::error::the image built from ${GITHUB_SHA::9} is not" \
+                     "${tip::9}'s, and no newer image run is coming: re-run" \
+                     "this workflow on $branch (Run workflow), or push an" \
+                     "image-input change"
+                exit 1
+              fi
             fi
           fi
           cp new-pin.env .github/ci-images.env
@@ -512,7 +530,7 @@ jobs:
           fi
           if [ "$VIA_APP" != true ] \
              || { [ "$branch" = ci/repin-image ] && [ "$LANDING" != pr ]; }; then
-            gh workflow run "$CI_WORKFLOW" --ref "$branch"
+            GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$CI_WORKFLOW" --ref "$branch"
           fi
 
       # LAST, and the reason a branch-landing run can end red with nothing

@@ -799,6 +799,7 @@ class TestTheWorkflow(unittest.TestCase):
     # ── Land the repin (#324) ─────────────────────────────────────────────
     SHA = "a" * 40
     TIP = "b" * 40
+    PIN = "CI_IMAGE_2404=x"
 
     def _land_script(self) -> str:
         """The Land step's real `run:` text, cut where the step ends."""
@@ -812,11 +813,14 @@ class TestTheWorkflow(unittest.TestCase):
         return "\n".join(lines)
 
     def _land(self, *, ref: str = "feat/x", tip: str = "", via_app: bool,
-              landing: str = "pr", diff_rc: int = 0, check_rc: int = 0):
+              landing: str = "pr", diff_rc: int = 0, check_rc: int = 0,
+              push_rc: int = 0):
         """Run the Land step with stubbed git, gh, make and python3.
 
-        Returns (exit code, git calls, gh calls, stdout). ``tip`` is the
-        branch tip the fetch finds; empty means it has not moved.
+        Returns (exit code, calls, stdout). ``calls`` is every git, gh and
+        make call in order, with its arguments; a dispatch also logs the
+        token it ran under, and ci-image-check logs the pin file it saw.
+        ``tip`` is the branch tip the fetch finds; empty means unmoved.
         """
         with tempfile.TemporaryDirectory() as tmp:
             t = pathlib.Path(tmp)
@@ -826,14 +830,19 @@ class TestTheWorkflow(unittest.TestCase):
                        'case "$1" in\n'
                        '  rev-parse) echo "$TIP" ;;\n'
                        '  diff) exit "$DIFF_RC" ;;\n'
+                       '  push) exit "$PUSH_RC" ;;\n'
                        "esac\n",
                 "gh": 'echo "gh $*" >> "$LOG"\n'
                       'case "$1" in\n'
                       "  api) echo 4242 ;;\n"
                       '  pr) [ "$2" = view ] && exit 1 ;;\n'
+                      '  workflow) echo "dispatch token $GH_TOKEN" >> "$LOG" ;;\n'
                       "esac\nexit 0\n",
-                "make": '[ "$2" = ci-image-check ] && exit "$CHECK_RC"\n'
-                        "exit 0\n",
+                "make": 'if [ "$2" = ci-image-check ]; then\n'
+                        '  echo "make check pin=$(cat .github/ci-images.env)"'
+                        ' >> "$LOG"\n'
+                        '  exit "$CHECK_RC"\n'
+                        "fi\nexit 0\n",
                 # `ci-image.py key ubuntu:24.04` -> 2404
                 "python3": 'echo "${3//[^0-9]/}"\n',
             }
@@ -845,15 +854,19 @@ class TestTheWorkflow(unittest.TestCase):
                 p.chmod(0o755)
             work = t / "work"
             (work / ".github").mkdir(parents=True)
-            (work / "new-pin.env").write_text("CI_IMAGE_2404=x\n")
+            (work / ".github" / "ci-images.env").write_text("OLD=pin\n")
+            (work / "new-pin.env").write_text(self.PIN + "\n")
             env = {
                 **os.environ,
                 "PATH": f"{bindir}:{os.environ['PATH']}",
                 "LOG": str(log), "TIP": tip or self.SHA,
                 "DIFF_RC": str(diff_rc), "CHECK_RC": str(check_rc),
+                "PUSH_RC": str(push_rc),
                 "GITHUB_SHA": self.SHA, "GITHUB_REF_NAME": ref,
                 "GITHUB_RUN_ID": "1", "DEFAULT": "main",
                 "GITHUB_STEP_SUMMARY": str(t / "summary"),
+                "GH_TOKEN": "app-token" if via_app else "actions-token",
+                "DISPATCH_TOKEN": "actions-token",
                 "VIA_APP": "true" if via_app else "false",
                 "APP_SLUG": "jb-re-vendor" if via_app else "",
                 "OWING": "ubuntu:24.04 ubuntu:22.04", "PACKAGER_OWES": "0",
@@ -862,77 +875,110 @@ class TestTheWorkflow(unittest.TestCase):
             r = subprocess.run(["bash", "-c", self._land_script()], env=env,
                                cwd=work, capture_output=True, text=True)
             calls = log.read_text().splitlines() if log.exists() else []
-        git = [c for c in calls if c.startswith("git ")]
-        gh = [c for c in calls if c.startswith("gh ")]
-        return r.returncode, git, gh, r.stdout + r.stderr
+        return r.returncode, calls, r.stdout + r.stderr
+
+    @staticmethod
+    def _verb(calls, tool, verb):
+        return [c for c in calls
+                if c.startswith(tool + " ") and c.split()[1] == verb]
 
     def test_the_app_lands_on_the_branch_without_force_or_dispatch(self):
         """Sabotage: restore `push -f`, or the dispatch under the App."""
-        rc, git, gh, out = self._land(via_app=True)
+        rc, calls, out = self._land(via_app=True)
         self.assertEqual(rc, 0, out)
-        self.assertIn("git push origin HEAD:feat/x", git)
-        self.assertEqual([c for c in git if c.startswith("git push")],
+        self.assertEqual(self._verb(calls, "git", "push"),
                          ["git push origin HEAD:feat/x"])
-        self.assertEqual([c for c in gh if "workflow run" in c], [])
-        self.assertIn("git config user.name jb-re-vendor[bot]", git)
+        self.assertEqual(self._verb(calls, "gh", "workflow"), [])
+        self.assertIn("git config user.name jb-re-vendor[bot]", calls)
         self.assertIn(
             "git config user.email 4242+jb-re-vendor[bot]@users.noreply.github.com",
-            git)
+            calls)
 
     def test_the_subject_names_the_rebuilt_bases(self):
-        rc, git, _, out = self._land(via_app=True)
+        rc, calls, out = self._land(via_app=True)
         self.assertEqual(rc, 0, out)
-        self.assertIn("git commit -m chore(ci): repin the CI image (2404, 2204)",
-                      git)
+        self.assertIn(
+            "git commit -m chore(ci): repin the CI image (2404, 2204)", calls)
 
-    def test_the_resolve_guard_matches_the_subject_it_writes(self):
-        """The guard skips a push whose head is the repin; a subject that
-        drifted from its prefix would make the guard match nothing."""
-        guard = re.search(r"head_commit\.message, '([^']+)'", self.text)
-        self.assertIsNotNone(guard)
-        self.assertIn(f'subject="{guard.group(1)} (', self.text)
-
-    def test_without_the_app_it_still_dispatches_and_never_forces(self):
-        rc, git, gh, out = self._land(via_app=False)
+    def test_the_fallback_pushes_unforced_then_dispatches(self):
+        """No secrets: GITHUB_TOKEN's identity, an unforced push, and the
+        dispatch after it, under GITHUB_TOKEN."""
+        rc, calls, out = self._land(via_app=False)
         self.assertEqual(rc, 0, out)
-        self.assertIn("git push origin HEAD:feat/x", git)
-        self.assertIn("gh workflow run ci.yml --ref feat/x", gh)
-        self.assertIn("git config user.name github-actions[bot]", git)
+        self.assertIn("git config user.name github-actions[bot]", calls)
+        push = calls.index("git push origin HEAD:feat/x")
+        run = calls.index("gh workflow run ci.yml --ref feat/x")
+        self.assertLess(push, run)
+        self.assertEqual(calls[run + 1], "dispatch token actions-token")
 
     def test_a_moved_tip_with_the_same_pin_lands_on_the_tip(self):
-        rc, git, _, out = self._land(via_app=True, tip=self.TIP)
+        """Sabotage: compare other paths or other commits; check before the
+        new pin is in place."""
+        rc, calls, out = self._land(via_app=True, tip=self.TIP)
         self.assertEqual(rc, 0, out)
-        self.assertIn(f"git checkout -q --detach {self.TIP}", git)
-        self.assertIn("git push origin HEAD:feat/x", git)
+        self.assertIn(
+            f"git diff --quiet {self.SHA} {self.TIP} -- .github/ci-images.env",
+            calls)
+        checkout = calls.index(f"git checkout -q --detach {self.TIP}")
+        check = calls.index(f"make check pin={self.PIN}")
+        self.assertLess(checkout, check)
+        self.assertLess(check, calls.index("git push origin HEAD:feat/x"))
 
     def test_a_moved_pin_stops_green_and_pushes_nothing(self):
-        rc, git, _, out = self._land(via_app=True, tip=self.TIP, diff_rc=1)
+        rc, calls, out = self._land(via_app=True, tip=self.TIP, diff_rc=1)
         self.assertEqual(rc, 0, out)
         self.assertIn("repin not landed", out)
-        self.assertEqual([c for c in git if c.split()[1] in ("commit", "push")],
-                         [])
+        self.assertEqual(self._verb(calls, "git", "commit")
+                         + self._verb(calls, "git", "push"), [])
 
-    def test_a_tip_the_image_was_not_built_from_stops_green(self):
-        rc, git, _, out = self._land(via_app=True, tip=self.TIP, check_rc=1)
-        self.assertEqual(rc, 0, out)
-        self.assertIn("repin not landed", out)
-        self.assertEqual([c for c in git if c.split()[1] == "push"], [])
+    def test_a_tip_that_fails_the_check_is_red(self):
+        """No newer image run is coming for a tip moved by a push that
+        touched no input, so a quiet stop would leave a stale pin."""
+        rc, calls, out = self._land(via_app=True, tip=self.TIP, check_rc=1)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("::error::", out)
+        self.assertEqual(self._verb(calls, "git", "push"), [])
 
     def test_a_failed_compare_is_red_not_a_quiet_stop(self):
-        rc, git, _, out = self._land(via_app=True, tip=self.TIP, diff_rc=128)
+        rc, calls, out = self._land(via_app=True, tip=self.TIP, diff_rc=128)
         self.assertNotEqual(rc, 0, out)
-        self.assertEqual([c for c in git if c.split()[1] == "push"], [])
+        self.assertEqual(self._verb(calls, "git", "push"), [])
+
+    def test_a_rejected_push_is_red_and_dispatches_nothing(self):
+        """The tip moved again between fetch and push: non-fast-forward."""
+        for via_app in (True, False):
+            with self.subTest(via_app=via_app):
+                rc, calls, out = self._land(via_app=via_app, push_rc=1)
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual(self._verb(calls, "gh", "workflow"), [])
 
     def test_the_default_branch_forces_only_its_own_branch(self):
+        """Under the App, only branch landing dispatches, and as
+        GITHUB_TOKEN: the App has no Actions permission. Sabotage:
+        dispatch with GH_TOKEN."""
         for landing, dispatched in (("pr", False), ("branch", True)):
             with self.subTest(landing=landing):
-                rc, git, gh, out = self._land(ref="main", via_app=True,
-                                              landing=landing)
+                rc, calls, out = self._land(ref="main", via_app=True,
+                                            landing=landing)
                 self.assertEqual(rc, 0, out)
-                self.assertIn("git push -f origin HEAD:ci/repin-image", git)
+                self.assertIn("git push -f origin HEAD:ci/repin-image", calls)
+                runs = self._verb(calls, "gh", "workflow")
                 self.assertEqual(
-                    "gh workflow run ci.yml --ref ci/repin-image" in gh,
-                    dispatched)
+                    runs,
+                    ["gh workflow run ci.yml --ref ci/repin-image"]
+                    if dispatched else [])
+                if dispatched:
+                    self.assertIn("dispatch token actions-token", calls)
+                    self.assertNotIn("dispatch token app-token", calls)
+
+    def test_pr_landing_opens_the_repin_pr(self):
+        rc, calls, out = self._land(ref="main", via_app=True, landing="pr")
+        self.assertEqual(rc, 0, out)
+        create = [c for c in calls if c.startswith("gh pr create ")]
+        self.assertEqual(len(create), 1, calls)
+        self.assertIn("--base main --head ci/repin-image", create[0])
+        self.assertIn(
+            "--title chore(ci): repin the CI image (2404, 2204)", create[0])
 
     def test_the_app_token_is_minted_before_checkout_and_checks_out(self):
         """checkout writes its token into the remote, and git push uses it:
@@ -946,9 +992,20 @@ class TestTheWorkflow(unittest.TestCase):
             pub[checkout:checkout + 200],
             r"with:\s+token: \$\{\{ steps\.app\.outputs\.token \|\| github\.token \}\}")
         self.assertIn(
-            "repositories: ${{ github.event.repository.name }}", pub)
-        self.assertIn(
             "GH_TOKEN: ${{ steps.app.outputs.token || github.token }}", pub)
+        self.assertIn("DISPATCH_TOKEN: ${{ github.token }}", pub)
+
+    def test_the_app_token_is_this_repo_and_two_permissions(self):
+        """`owner` with an empty `repositories` widens the token to the
+        whole installation; neither, and it is this repository. Only the
+        permissions the step uses: the tip's Makefile runs with it."""
+        pub = self.text[self.text.index("\n  publish:"):]
+        mint = pub[pub.index("uses: actions/create-github-app-token@"):]
+        mint = mint[:mint.index("\n\n")]
+        self.assertNotRegex(mint, r"(?m)^\s+(owner|repositories):")
+        perms = re.findall(r"(?m)^\s+(permission-[a-z-]+): (\w+)$", mint)
+        self.assertEqual(sorted(perms), [("permission-contents", "write"),
+                                         ("permission-pull-requests", "write")])
 
     def test_the_pin_is_not_an_image_input(self):
         """Listed, an App-pushed repin started a run whose concurrency group

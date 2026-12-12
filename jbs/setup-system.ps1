@@ -242,6 +242,45 @@ function Invoke-FoldersStep {
     else { Add-Result 'folders: failed (windows-folders.ps1 gave no result; see above)' }
 }
 
+function Invoke-JbBounded {
+    <#
+    .SYNOPSIS
+        Run Exe with Arguments, stdin closed, stdout and stderr captured,
+        and never wait past TimeoutSec: a program that does not finish is
+        killed with its children. Returns TimedOut, Code and Text.
+    .DESCRIPTION
+        For a probe that must not stall setup. Run bare in an editor's
+        terminal (VS Code's), a native program inherits the console as its
+        stdin and its pipeline never ends if it waits on either; a closed
+        stdin and a deadline make that a named result instead.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSec = 30
+    )
+    $psi = [Diagnostics.ProcessStartInfo]::new($Exe)
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync()
+    $e = $p.StandardError.ReadToEndAsync()
+    $p.StandardInput.Close()
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        $p.Kill($true)
+        return [pscustomobject]@{ TimedOut = $true; Code = -999; Text = '' }
+    }
+    # A child the program left behind can hold the pipes open: take what
+    # arrived and move on.
+    $text = ''
+    if ($o.Wait(5000)) { $text += $o.Result }
+    if ($e.Wait(5000)) { $text += $e.Result }
+    [pscustomobject]@{ TimedOut = $false; Code = $p.ExitCode; Text = $text }
+}
+
 function Test-JbGitHubKey {
     # Ask GitHub whether it accepts this key, unattended (BatchMode). A
     # refusal is either "not registered" or "a passphrase key the agent does
@@ -251,8 +290,13 @@ function Test-JbGitHubKey {
     if ($DryRun) { Write-Info "would test $Key against git@github.com"; return }
     $ssh = Get-JbWindowsOpenSsh -Name 'ssh.exe'
     if (-not $ssh) { Add-Result 'github:  not tested (no Windows OpenSSH client)'; return }
-    $out = & $ssh -T -i $Key -o IdentitiesOnly=yes -o BatchMode=yes `
-        -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new git@github.com 2>&1 | Out-String
+    $r = Invoke-JbBounded -Exe $ssh -TimeoutSec 30 -Arguments '-T', '-i', $Key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new', 'git@github.com'
+    if ($r.TimedOut) {
+        Write-Warn 'ssh to github.com did not answer in 30 s and was stopped; try it by hand: ssh -T git@github.com'
+        Add-Result 'github:  not tested (ssh to github.com timed out)'
+        return
+    }
+    $out = $r.Text
     $name = Split-Path $Key -Leaf
     if ($out -match 'Hi ([^!]+)! You.ve successfully authenticated') {
         Write-Info "GitHub accepts $Key (account $($Matches[1]))"

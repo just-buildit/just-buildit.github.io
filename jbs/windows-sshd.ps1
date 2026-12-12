@@ -627,6 +627,35 @@ function Get-ServicingRebootPending {
     @($ServicingRebootKeys | Where-Object { Test-Path -LiteralPath $_ })
 }
 
+function Invoke-JbWinPs51 {
+    <#
+    .SYNOPSIS
+        Run Command in Windows PowerShell 5.1 (this process's elevation is
+        inherited) and return its output lines; throw on a nonzero exit.
+    .DESCRIPTION
+        The DISM cmdlets (Get-/Add-WindowsCapability) are COM-backed, and
+        under pwsh 7 they can fail with "Class not registered" where 5.1
+        runs them fine. 5.1 is the edition they were written for.
+    #>
+    param([Parameter(Mandatory)][string]$Command)
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $out = & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $Command 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Windows PowerShell 5.1 failed (exit $LASTEXITCODE): $($out -join ' ')" }
+    $out
+}
+
+function Get-SshdCapability {
+    <# .SYNOPSIS The OpenSSH.Server capability (Name, State), or nothing. #>
+    try {
+        Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
+    } catch {
+        Write-Information "  note  Get-WindowsCapability failed here ($($_.Exception.Message)); asking Windows PowerShell 5.1"
+        $j = Invoke-JbWinPs51 -Command ("Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | " +
+            "Select-Object -First 1 -Property Name, @{n='State';e={`"`$(`$_.State)`"}} | ConvertTo-Json -Compress")
+        $j | ConvertFrom-Json
+    }
+}
+
 function Install-SshdCapability {
     <#
     .SYNOPSIS
@@ -645,7 +674,7 @@ function Install-SshdCapability {
         nothing to do with it. The refusal starts "reboot pending:", which
         setup-system reads to put the reason in its summary.
     #>
-    $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
+    $cap = Get-SshdCapability
     if ($cap.State -eq 'InstallPending') {
         Write-Information "  ok    $($cap.Name) installed (Windows finishes it at the next reboot)"
         return
@@ -661,7 +690,15 @@ function Install-SshdCapability {
             'installed until it does. Reboot Windows, then re-run setup-system -s sshd.')
     }
     Write-Information "  install $($cap.Name) (this can take a few minutes)"
-    Add-WindowsCapability -Online -Name $cap.Name | Out-Null
+    try { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+    catch {
+        # Only the COM registration failure is 5.1's to retry; a real servicing
+        # error (0x800f0950...) would fail the same way there.
+        if ($_.Exception.Message -notmatch 'not registered|0x80040154') { throw }
+        Write-Information "  note  Add-WindowsCapability failed here ($($_.Exception.Message)); asking Windows PowerShell 5.1"
+        $n = $cap.Name -replace "'", "''"
+        $null = Invoke-JbWinPs51 -Command "Add-WindowsCapability -Online -Name '$n' | Out-Null"
+    }
 }
 
 # ---------------------------------------------------------------------------

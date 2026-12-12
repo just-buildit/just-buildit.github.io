@@ -666,6 +666,135 @@ class AdopterModes(unittest.TestCase):
         )
 
 
+    # -- residual races (#310) ---------------------------------------------
+
+    def test_the_recipes_fit_a_windows_command_line(self) -> None:
+        # A native Windows make passes the shell the whole recipe as one
+        # command line, cut at 8191 characters: standard-update ran past it
+        # and the shell saw a truncated script. MAKE=true keeps -n from
+        # running the re-exec line.
+        for target in ("standard-update", "standard-check"):
+            with self.subTest(target=target):
+                r = subprocess.run(
+                    ["make", "-n", "-s", "--no-print-directory", "-C",
+                     str(self.app), target, "MAKE=true"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=HANG_SECONDS,
+                    check=True,
+                )
+                self.assertLess(len(r.stdout), 8000, target)
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+    def test_a_second_signal_during_cleanup_still_removes_the_lock(
+        self,
+    ) -> None:
+        # U1: a signal that lands while the EXIT trap runs made dash
+        # abandon it. `rm` is slowed so the second one arrives mid-cleanup.
+        import signal
+        import time
+
+        self.need_an_index_edit()
+        marker = self.tmp / "in-update-index"
+        git = self.shim_dir(
+            "git",
+            f'[ "$1" = update-index ] && {{ : > "{marker.as_posix()}"; '
+            "exec sleep 30; }",
+            True,
+        )
+        slow_rm = self.shim_dir("rm", "sleep 1", True)
+        scratch = self.tmp / "tmpdir"
+        scratch.mkdir()
+        env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
+        env["PATH"] = os.pathsep.join([str(slow_rm), str(git), env["PATH"]])
+        env["TMPDIR"] = str(scratch)
+        proc = subprocess.Popen(
+            ["make", "-s", "--no-print-directory", "-C", str(self.app),
+             "standard-update"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        end = time.monotonic() + HANG_SECONDS
+        while not marker.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertTrue(marker.exists(), "never reached update-index")
+        os.killpg(proc.pid, signal.SIGINT)
+        time.sleep(0.4)
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=HANG_SECONDS)
+        lock = self.app / ".git" / "index.lock"
+        end = time.monotonic() + 15
+        while (lock.exists() or os.listdir(scratch)) and (
+            time.monotonic() < end
+        ):
+            time.sleep(0.05)
+        self.assertFalse(lock.exists(), "the second signal left index.lock")
+        self.assertEqual(os.listdir(scratch), [], "and the stage")
+
+    def mutate_between_the_phases(self, commands: str) -> str:
+        """Run standard-update, changing the index after phase 1.
+
+        The shim runs ``commands`` (real git on ``$G``) once, when the
+        recipe first asks where the index is: that is after phase 1 has read
+        every mode and before the lock is taken.
+        """
+        self.need_an_index_edit()
+        done = (self.tmp / "mutated").as_posix()
+        real = pathlib.PurePath(shutil.which("git") or "git").as_posix()
+        shim = self.shim_dir(
+            "git",
+            f'G="{real}"\n'
+            '[ "$1 $2" = "rev-parse --git-path" ] && [ ! -e "' + done
+            + '" ] && { : > "' + done + '"; ' + commands + "; }",
+            True,
+        )
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertFalse((self.app / ".git" / "index.lock").exists(), out)
+        return out
+
+    def test_an_entry_made_intent_to_add_after_phase_1_is_refused(
+        self,
+    ) -> None:
+        # U2: phase 1 saw tool.sh tracked. Between the phases it became
+        # intent-to-add; editing it would stage the empty blob as 100755.
+        out = self.mutate_between_the_phases(
+            '"$G" rm -q -f --cached tool.sh; "$G" add -N tool.sh'
+        )
+        self.assertIn("index changed under it", out)
+        mode, _ = self.entry("tool.sh")
+        self.assertEqual(mode, "100644", out)
+
+    def test_an_entry_removed_after_phase_1_is_refused_clearly(self) -> None:
+        out = self.mutate_between_the_phases('"$G" rm -q -f --cached tool.sh')
+        self.assertIn("index changed under it", out)
+        self.assertNotIn("cacheinfo", out)
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+    def test_a_signal_at_the_final_rename_is_a_completed_update(self) -> None:
+        # U3: the rename is the commit point. A signal landing during it
+        # used to turn a finished update into exit 143. The shim renames
+        # the lock, then signals the recipe's shell and waits.
+        self.need_an_index_edit()
+        real = pathlib.PurePath(shutil.which("mv") or "mv").as_posix()
+        shim = self.shim_dir(
+            "mv",
+            'case "$1" in *.lock) "' + real + '" "$@"; rc=$?; '
+            "kill -TERM $PPID; sleep 0.3; exit $rc ;; esac",
+            True,
+        )
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.modes()["tool.sh"], "100755", out)
+        self.assertFalse((self.app / ".git" / "index.lock").exists(), out)
+
+
 class RuleAgreement(unittest.TestCase):
     """The ``#!`` rule is written twice; this is the gate that they agree.
 

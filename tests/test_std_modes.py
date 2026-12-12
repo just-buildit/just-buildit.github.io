@@ -108,15 +108,18 @@ class AdopterModes(unittest.TestCase):
         return meta[0], meta[1]
 
     def make(
-        self, target: str, shim: pathlib.Path | None = None
+        self,
+        target: str,
+        shim: pathlib.Path | None = None,
+        where: pathlib.Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
         if shim is not None:
             env["PATH"] = str(shim) + os.pathsep + env["PATH"]
         try:
             return subprocess.run(
-                ["make", "-s", "--no-print-directory", "-C", str(self.app),
-                 target],
+                ["make", "-s", "--no-print-directory", "-C",
+                 str(where or self.app), target],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -469,6 +472,178 @@ class AdopterModes(unittest.TestCase):
         self.assertIn("index.lock exists", out)
         self.assertEqual(self.tree_state(), before, out)
         self.assertTrue(lock.exists(), "the other git's lock was removed")
+
+
+    # -- the standard-update hardening (#308) -----------------------------
+
+    def shim_dir(self, name: str, body: str, passthrough: bool) -> pathlib.Path:
+        """A directory holding one command ``name`` that runs ``body`` first.
+
+        With ``passthrough`` the real command then runs with the same
+        arguments; without it the body is the whole command.
+        """
+        shim = self.tmp / f"shim-{name}"
+        shim.mkdir(exist_ok=True)
+        real = pathlib.PurePath(shutil.which(name) or name).as_posix()
+        tail = f'exec "{real}" "$@"\n' if passthrough else ""
+        (shim / name).write_text(f"#!/bin/sh\n{body}\n{tail}")
+        (shim / name).chmod(0o755)
+        return shim
+
+    def need_an_index_edit(self) -> None:
+        """Canonical drifted and tool.sh's index mode is wrong."""
+        self.drift_canonical()
+        self.git("update-index", "--chmod=-x", "tool.sh")
+
+    def test_a_makefile_in_a_subdirectory_sets_modes(self) -> None:
+        # R2: `git rev-parse --git-path index` is relative to the cwd, and a
+        # GIT_INDEX_FILE built from it is resolved against the worktree top.
+        # From a subdirectory that named a file that is not there ("cannot
+        # add to the index"), after the files were replaced.
+        repo = self.tmp / "repo"
+        sub = repo / "sub"
+        sub.mkdir(parents=True)
+        shutil.copy(STD, sub / "standard.mk")
+        (sub / "tool.sh").write_text(self.SCRIPT)
+        (sub / "Makefile").write_text(
+            "TEST_CMD = @echo test\n"
+            "TEST_FAST_CMD = @echo test-fast\n"
+            "CLEAN_PATHS = dist/\n"
+            f"STANDARD_URL = file://{self.canon}/standard.mk\n"
+            "override VENDORED_FILES = tool.sh\n"
+            "include standard.mk\n"
+        )
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        mode, _ = (
+            subprocess.run(
+                ["git", "-C", str(repo), "ls-files", "-s", "sub/tool.sh"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()[:2]
+        )
+        self.assertEqual(mode, "100644")
+        r = self.make("standard-update", where=sub)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        after = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-s", "sub/tool.sh"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertTrue(after.startswith("100755"), out + after)
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+    def test_a_signal_leaves_no_lock_or_stage_behind(self) -> None:
+        # R1: dash does not run an EXIT trap on a fatal signal, so a killed
+        # run left index.lock (git add then fails) and the stage in TMPDIR.
+        import signal
+        import time
+
+        self.need_an_index_edit()
+        marker = self.tmp / "in-update-index"
+        shim = self.shim_dir(
+            "git",
+            f'[ "$1" = update-index ] && {{ : > "{marker.as_posix()}"; '
+            "exec sleep 30; }",
+            True,
+        )
+        scratch = self.tmp / "tmpdir"
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP,
+                    signal.SIGPIPE):
+            with self.subTest(sig=sig.name):
+                scratch.mkdir(exist_ok=True)
+                marker.unlink(missing_ok=True)
+                env = {k: v for k, v in os.environ.items()
+                       if k != "MAKEFLAGS"}
+                env["PATH"] = str(shim) + os.pathsep + env["PATH"]
+                env["TMPDIR"] = str(scratch)
+                proc = subprocess.Popen(
+                    ["make", "-s", "--no-print-directory", "-C",
+                     str(self.app), "standard-update"],
+                    env=env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                deadline = time.monotonic() + HANG_SECONDS
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists(), "never reached update-index")
+                os.killpg(proc.pid, sig)
+                proc.wait(timeout=HANG_SECONDS)
+                self.assertFalse(
+                    (self.app / ".git" / "index.lock").exists(),
+                    f"{sig.name} left index.lock behind",
+                )
+                self.assertEqual(
+                    os.listdir(scratch), [], f"{sig.name} left the stage"
+                )
+
+    def test_a_lock_that_cannot_be_created_is_not_called_held(self) -> None:
+        # R3: a read-only .git has no lock to be held; saying "exists" sends
+        # the reader to look for another git that is not there. The shim
+        # points git's index at a directory that is not there.
+        self.need_an_index_edit()
+        shim = self.shim_dir(
+            "git",
+            '[ "$1 $2 $3" = "rev-parse --git-path index" ] && '
+            '{ echo /no-such-dir/index; exit 0; }',
+            True,
+        )
+        before = self.tree_state()
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("cannot create", out)
+        self.assertNotIn("exists", out)
+        self.assertEqual(self.tree_state(), before, out)
+
+    def test_every_replacing_step_fails_the_run(self) -> None:
+        # R4: a failing chmod or mv used to be ignored, and the run went on
+        # to report a mode change that never happened.
+        self.need_an_index_edit()
+        before_index = self.index_state()
+        for name in ("chmod", "mv"):
+            with self.subTest(failing=name):
+                shim = self.shim_dir(name, "exit 1", False)
+                r = self.make("standard-update", shim)
+                out = r.stdout + r.stderr
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertNotIn("mode    ", out)
+                self.assertEqual(self.index_state(), before_index, out)
+                self.assertFalse(
+                    (self.app / ".git" / "index.lock").exists(), out
+                )
+
+    def test_oid_and_flags_are_read_from_the_locked_copy(self) -> None:
+        # R5: read before the lock, they could be stale by the time they are
+        # written. The shim logs which index each ls-files reads.
+        self.need_an_index_edit()
+        log = self.tmp / "ls-files.log"
+        shim = self.shim_dir(
+            "git",
+            f'[ "$1" = ls-files ] && echo "$GIT_INDEX_FILE|$*" >> '
+            f'"{log.as_posix()}"',
+            True,
+        )
+        r = self.make("standard-update", shim)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = log.read_text().splitlines()
+        locked = [ln for ln in lines if ln.split("|")[0].endswith("index.lock")]
+        # The `have` read in phase 1 is of the live index, on purpose. The
+        # oid, path and flags read for the edit must come from the copy.
+        for what in ("ls-files -s", "ls-files --full-name", "ls-files -v"):
+            self.assertTrue(
+                any(what in ln and "tool.sh" in ln for ln in locked),
+                f"no {what!r} of tool.sh was read from the locked copy",
+            )
+        self.assertFalse(
+            [ln for ln in lines if "ls-files -v" in ln and ln not in locked],
+            "flags were read from the live index",
+        )
 
 
 class RuleAgreement(unittest.TestCase):

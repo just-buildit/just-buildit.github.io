@@ -2825,7 +2825,7 @@ standard-update: ## Re-fetch every vendored file from canonical
 	        mode=100644; [ "$$want" = x ] && mode=100755; \
 	        oid=$$(git ls-files -s -- "$$f" | cut -d' ' -f2); \
 	        path=$$(git ls-files --full-name -- "$$f"); \
-	        git update-index --cacheinfo "$$mode,$$oid,$$path"; \
+	        git update-index --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
 	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
 	    fi; \
 	done; \

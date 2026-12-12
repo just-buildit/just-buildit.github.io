@@ -619,8 +619,10 @@ def snapshot_plan(
       the base picks ``now`` for itself, as an override, and the others keep
       the pinned global one.
 
-    >>> pin = {"CI_APT_SNAPSHOT": "20261019T100052Z",
-    ...        "CI_BASE_2404": "ubuntu:24.04@sha256:" + "a" * 64}
+    >>> pin = {
+    ...     "CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...     "CI_BASE_2404": "ubuntu:24.04@sha256:" + "a" * 64,
+    ... }
     >>> import os
     >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04 ubuntu:26.10"
     >>> plan = snapshot_plan(pin, False, "20261212T000000Z")
@@ -657,11 +659,21 @@ def snapshot_for(base: str, env: "dict[str, str]") -> str:
     step both read the inputs through it, so a base's build cannot disagree
     with the pin about which snapshot it is.
 
-    >>> snapshot_for("ubuntu:26.10", {"CI_APT_SNAPSHOT": "20261019T100052Z",
-    ...     "CI_APT_SNAPSHOT_2610": "20261212T000000Z"})
+    >>> snapshot_for(
+    ...     "ubuntu:26.10",
+    ...     {
+    ...         "CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...         "CI_APT_SNAPSHOT_2610": "20261212T000000Z",
+    ...     },
+    ... )
     '20261212T000000Z'
-    >>> snapshot_for("ubuntu:24.04", {"CI_APT_SNAPSHOT": "20261019T100052Z",
-    ...     "CI_APT_SNAPSHOT_2610": "20261212T000000Z"})
+    >>> snapshot_for(
+    ...     "ubuntu:24.04",
+    ...     {
+    ...         "CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...         "CI_APT_SNAPSHOT_2610": "20261212T000000Z",
+    ...     },
+    ... )
     '20261019T100052Z'
     """
     ov = env.get(f"CI_APT_SNAPSHOT_{key(base)}", "")
@@ -747,7 +759,7 @@ def _overrides(values: "dict[str, str]") -> "dict[str, str]":
     for name, value in values.items():
         if not name.startswith("CI_APT_SNAPSHOT_"):
             continue
-        k = name[len("CI_APT_SNAPSHOT_"):]
+        k = name[len("CI_APT_SNAPSHOT_") :]
         if k not in listed:
             sys.exit(
                 f"ci-image: refusing to write {name}: no listed base has key "
@@ -820,6 +832,92 @@ def changed(new: Path) -> bool:
     return bool(moved)
 
 
+_CI_KEYS = (
+    "CI_BASE_{k}",
+    "CI_IMAGE_{k}",
+    "CI_IMAGE_FINGERPRINT_{k}",
+    "CI_IMAGE_SOURCE_HASH_{k}",
+)
+_PACKAGER_KEYS = (
+    "CI_PACKAGER_BASE_AMD64",
+    "CI_PACKAGER_BASE_ARM64",
+    "CI_PACKAGER_IMAGE",
+    "CI_PACKAGER_FINGERPRINT",
+    "CI_PACKAGER_SOURCE_HASH",
+)
+
+
+def _owes(base: str, pin: "dict[str, str]", refresh: bool) -> bool:
+    """Does ``base`` owe a rebuild? Its own keys decide, not the others'.
+
+    It owes when a refresh asks for every base, when one of its four pin
+    keys is missing (a new base), when its pinned digest is for another tag,
+    or when its source hash, computed over the groups it installs, moved.
+    A group only another base installs is not its business, so a bench-only
+    edit owes its claimant alone.
+
+    >>> import os
+    >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04"
+    >>> _owes("ubuntu:24.04", {}, False), _owes("ubuntu:24.04", {}, True)
+    (True, True)
+    """
+    if refresh:
+        return True
+    k = key(base)
+    names = [n.format(k=k) for n in _CI_KEYS]
+    if any(not pin.get(n) for n in names):
+        return True
+    if not pin[f"CI_BASE_{k}"].startswith(base.split("@")[0] + "@"):
+        return True
+    return pin[f"CI_IMAGE_SOURCE_HASH_{k}"] != source_hash(base)
+
+
+def owing(pin: "dict[str, str]", refresh: bool) -> "list[str]":
+    """The bases, in ``CI_IMAGE_BASES`` order, that owe a rebuild."""
+    return [b for b in bases() if _owes(b, pin, refresh)]
+
+
+def packager_owes(pin: "dict[str, str]", refresh: bool) -> bool:
+    """Does the packager owe a rebuild? Its keys and its sources decide;
+    a CI base owing does not make it owe. Off means it never owes."""
+    if not packager_on():
+        return False
+    if refresh or any(not pin.get(k) for k in _PACKAGER_KEYS):
+        return True
+    return pin["CI_PACKAGER_SOURCE_HASH"] != packager_source_hash()
+
+
+def carry(base: str) -> "list[str]":
+    """The pinned lines of ``base``'s image, verbatim from the pin file.
+
+    The workflow's pin job prints these for a base that does not owe, so its
+    digest, fingerprint and source hash come through byte-for-byte rather
+    than being rebuilt. Exits when the pin lacks one of them: a base that
+    does not owe must be pinned.
+    """
+    names = {n.format(k=key(base)) for n in _CI_KEYS}
+    found = [
+        ln
+        for ln in PIN.read_text(encoding="utf-8").splitlines(True)
+        if ln.split("=", 1)[0] in names
+    ]
+    if {ln.split("=", 1)[0] for ln in found} != names:
+        sys.exit(f"ci-image: carry {base}: the pin lacks {sorted(names)}")
+    return found
+
+
+def carry_packager() -> "list[str]":
+    """Pinned packager lines, verbatim, for a packager that does not owe."""
+    found = [
+        ln
+        for ln in PIN.read_text(encoding="utf-8").splitlines(True)
+        if ln.split("=", 1)[0] in _PACKAGER_KEYS
+    ]
+    if {ln.split("=", 1)[0] for ln in found} != set(_PACKAGER_KEYS):
+        sys.exit("ci-image: carry-packager: the pin lacks the packager keys")
+    return found
+
+
 def check() -> int:
     """0 when the pin is complete, well formed and built from this tree."""
     if not PIN.exists():
@@ -833,24 +931,25 @@ def check() -> int:
     if bad:
         print(f"ci-image-check: {PIN} lacks or misforms {bad}")
         return 1
-    for base in bases():
+    _overrides(pin)  # exits on a stray, malformed or redundant override
+    for base in owing(pin, False):
         k = key(base)
         want = source_hash(base)
-        if pin[f"CI_IMAGE_SOURCE_HASH_{k}"] != want:
-            print(
-                f"ci-image-check: the sources of {base} ({DOCKERFILE}, "
-                f"{EXTRA}, {BOOTSTRAP}'s groups {' '.join(groups_for(base))}) "
-                "moved without a repin.\n"
-                f"  pinned: {pin[f'CI_IMAGE_SOURCE_HASH_{k}']}\n"
-                f"  tree:   {want}\n"
-                "  A push of this branch builds the image and commits its "
-                "pin; or dispatch the CI image workflow on it."
-            )
-            return 1
-    if (
-        packager_on()
-        and pin["CI_PACKAGER_SOURCE_HASH"] != packager_source_hash()
-    ):
+        missing = [
+            n.format(k=k) for n in _CI_KEYS if not pin.get(n.format(k=k))
+        ]
+        why = f"lacks {missing}" if missing else "moved without a repin"
+        print(
+            f"ci-image-check: the image of {base} {why}: its sources "
+            f"({DOCKERFILE}, {EXTRA}, {BOOTSTRAP}'s groups "
+            f"{' '.join(groups_for(base))}) are the tree's.\n"
+            f"  pinned: {pin.get(f'CI_IMAGE_SOURCE_HASH_{k}', '<none>')}\n"
+            f"  tree:   {want}\n"
+            "  A push of this branch builds the image and commits its pin; "
+            "or dispatch the CI image workflow on it."
+        )
+        return 1
+    if packager_owes(pin, False):
         print(
             f"ci-image-check: the packager's sources ({PACKAGER_DOCKERFILE}, "
             f"{BOOTSTRAP}) moved without a repin.\n"
@@ -899,6 +998,15 @@ def main(argv: "list[str]") -> int:
     p.add_argument("--refresh", action="store_true")
     p = sub.add_parser("key")
     p.add_argument("base")
+    p = sub.add_parser("owing")
+    p.add_argument("--all", action="store_true")
+    p = sub.add_parser("packager-owes")
+    p.add_argument("--all", action="store_true")
+    p = sub.add_parser("carry")
+    p.add_argument("base")
+    sub.add_parser("carry-packager")
+    p = sub.add_parser("tag")
+    p.add_argument("base")
     p = sub.add_parser("snapshot")
     p.add_argument("base")
     p = sub.add_parser("source")
@@ -923,6 +1031,19 @@ def main(argv: "list[str]") -> int:
     elif a.cmd == "inputs":
         for k, v in inputs(a.refresh).items():
             print(f"{k}={v}")
+    elif a.cmd == "owing":
+        print(" ".join(owing(read_pin(), a.all)))
+    elif a.cmd == "packager-owes":
+        print(int(packager_owes(read_pin(), a.all)))
+    elif a.cmd == "carry":
+        sys.stdout.writelines(carry(a.base))
+    elif a.cmd == "carry-packager":
+        sys.stdout.writelines(carry_packager())
+    elif a.cmd == "tag":
+        sha = os.environ.get("GITHUB_SHA", "")
+        if not sha:
+            sys.exit("ci-image: tag needs GITHUB_SHA")
+        print(f"{snapshot_for(a.base, dict(os.environ))}-{sha[:7]}")
     elif a.cmd == "snapshot":
         print(snapshot_for(a.base, dict(os.environ)))
     elif a.cmd == "key":

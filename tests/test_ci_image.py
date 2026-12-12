@@ -827,10 +827,6 @@ class TestOptIn(unittest.TestCase):
         self.assertTrue(WORKFLOW.exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestTheAptSnapshots(_Tree):
     """Per-base apt snapshots (#315): a new base picks its own, the existing
     bases keep the pinned global one, refresh converges, and a stray, malformed
@@ -941,3 +937,159 @@ class TestTheAptSnapshots(_Tree):
                 self.assertNotEqual(r.returncode, 0, "accepted")
                 self.assertIn("refusing to write CI_APT_SNAPSHOT_", r.stderr)
 
+
+class TestWhatOwes(_Tree):
+    """The per-base predicate (#315): each base owes by its own keys and its
+    own groups; the workflow builds only what owes and carries the rest."""
+
+    ALL = "ubuntu:24.04 ubuntu:22.04 ubuntu:26.10"
+    BOOT = "[dev.apt]\npackages = ['jq']\n\n[bench.apt]\npackages = ['gcc-16']\n"
+
+    def _ci_image(self):
+        spec = importlib.util.spec_from_file_location("ci_image_owes", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def _owing(self, pin, refresh=False, bases=ALL):
+        mod = self._ci_image()
+        env = {"CI_IMAGE_BASES": bases, "CI_IMAGE_GROUPS": "dev",
+               "CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        with mock.patch.dict(os.environ, env), contextlib.chdir(self.root):
+            return mod.owing(pin, refresh)
+
+    def _pinned(self, bases="ubuntu:24.04 ubuntu:22.04"):
+        """A pin whose 24.04 and 22.04 source hashes match this tree."""
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        try:
+            return {**GOOD, **self.source_hashes()}
+        finally:
+            self.env_extra = {}
+
+    def test_a_new_base_owes_alone(self):
+        """26.10 has no pinned keys, so it owes; the pinned bases do not.
+        Sabotage: owing returns every base, and the assertion goes red."""
+        self._boot_bench()
+        pin = self._pinned()
+        self.assertEqual(self._owing(pin), ["ubuntu:26.10"])
+
+    def test_a_moved_bench_table_owes_only_its_claimant(self):
+        """bench is claimed by 24.04 alone: editing it owes 24.04 and not
+        22.04. Sabotage: the predicate ignores the source hash, and nothing
+        owes, so the assertion goes red."""
+        self._boot_bench()
+        pin = self._pinned()
+        self._boot_bench(gcc="gcc-17")
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        try:
+            self.assertEqual(self._owing(pin, bases="ubuntu:24.04 ubuntu:22.04"),
+                             ["ubuntu:24.04"])
+        finally:
+            self.env_extra = {}
+
+    def test_an_unclaimed_table_or_a_refresh_owes_every_base(self):
+        """A [tools.*] table no base claims is in every base's hash, so it
+        owes all of them; so does a refresh. Sabotage: the unclaimed arm is
+        dropped from the hash, and the first assertion goes red."""
+        self._boot_bench()
+        pin = self._pinned()
+        (self.root / "bootstrap.toml").write_text(
+            self.BOOT + "\n[tools.x]\nsource = 'a'\n")
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        try:
+            self.assertEqual(
+                self._owing(pin, bases="ubuntu:24.04 ubuntu:22.04"),
+                ["ubuntu:24.04", "ubuntu:22.04"])
+        finally:
+            self.env_extra = {}
+        # A refresh owes every base even when every pinned hash matches the
+        # tree: the pin below is built from the tree as it now stands, so
+        # only the refresh flag can make a base owe.
+        pin = self._pinned()
+        bases = "ubuntu:24.04 ubuntu:22.04"
+        self.assertEqual(self._owing(pin, bases=bases), [])
+        self.assertEqual(self._owing(pin, refresh=True, bases=bases),
+                         ["ubuntu:24.04", "ubuntu:22.04"])
+
+    def test_a_non_owing_base_carries_its_pinned_lines_verbatim(self):
+        """`carry` prints a non-owing base's four pinned lines exactly as the
+        pin file holds them, so the pin job writes them byte-for-byte.
+        Sabotage: carry rewrites one value, and the comparison goes red."""
+        pin = self._pinned()
+        self.write_pin(pin)
+        text = (self.root / ".github/ci-images.env").read_text()
+        want = [ln for ln in text.splitlines(True)
+                if ln.split("=", 1)[0] in (
+                    "CI_BASE_2204", "CI_IMAGE_2204",
+                    "CI_IMAGE_FINGERPRINT_2204", "CI_IMAGE_SOURCE_HASH_2204")]
+        self.assertEqual(len(want), 4)
+        r = self.run_script("carry", "ubuntu:22.04")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(True), want)
+
+    def test_a_ci_base_owing_does_not_make_the_packager_owe(self):
+        """The packager owes by its own keys and sources, never because a CI
+        base does. Sabotage: packager_owes returns owing for any base, and the
+        packager assertion goes red."""
+        (self.root / "docker" / "packager.Dockerfile").write_text("FROM x\n")
+        env = {"PACKAGER_IMAGE_ENABLED": "1", "PACKAGER_GROUPS": "packager",
+               "PACKAGER_BASE_AMD64": "quay.io/pypa/manylinux_2_28_x86_64",
+               "PACKAGER_BASE_ARM64": "quay.io/pypa/manylinux_2_28_aarch64"}
+        pk = subprocess.run(
+            [sys.executable, str(SCRIPT), "packager-source-hash"],
+            cwd=self.root, capture_output=True, text=True,
+            env={**os.environ, "CI_IMAGE_BASES": self.ALL, **env})
+        self.assertEqual(pk.returncode, 0, pk.stderr)
+        pin = {
+            **{k: v for k, v in PACKAGER_GOOD.items()
+               if k.startswith("CI_PACKAGER") or k.startswith("CI_JB")
+               or k == "CI_APT_SNAPSHOT"},
+            "CI_PACKAGER_SOURCE_HASH": pk.stdout.strip(),
+        }
+        (self.root / ".github").mkdir(exist_ok=True)
+        (self.root / ".github/ci-images.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in pin.items()))
+        r = subprocess.run(
+            [sys.executable, str(SCRIPT), "packager-owes"], cwd=self.root,
+            capture_output=True, text=True,
+            env={**os.environ, "CI_IMAGE_BASES": self.ALL, **env})
+        self.assertEqual(r.stdout.strip(), "0", r.stderr)
+
+    def test_a_stray_override_in_the_pin_fails_check(self):
+        """check validates the overrides a committed pin carries, not only
+        write-pin. Sabotage: check skips _overrides, and check passes."""
+        text = "".join(f"{k}={v}\n" for k, v in self._pinned().items())
+        (self.root / ".github").mkdir(exist_ok=True)
+        (self.root / ".github/ci-images.env").write_text(
+            text + "CI_APT_SNAPSHOT_9999=20261212T000000Z\n")
+        r = self.run_script("check")
+        self.assertNotEqual(r.returncode, 0, "check passed a stray override")
+        self.assertIn("no listed base has key", r.stderr)
+
+    def test_the_tag_is_the_bases_own_snapshot(self):
+        """A 26.10 image is tagged with the snapshot it was built from, which
+        is its override, not the global one. Sabotage: tag reads the global
+        key, and the 26.10 assertion goes red."""
+        self.env_extra = {
+            "CI_IMAGE_BASES": self.ALL,
+            "CI_APT_SNAPSHOT": "20261002T000000Z",
+            "CI_APT_SNAPSHOT_2610": "20261212T120000Z",
+            "GITHUB_SHA": "abcdef1234567890",
+        }
+        try:
+            r = self.run_script("tag", "ubuntu:26.10")
+            self.assertEqual(r.stdout.strip(), "20261212T120000Z-abcdef1",
+                             r.stderr)
+            r = self.run_script("tag", "ubuntu:24.04")
+            self.assertEqual(r.stdout.strip(), "20261002T000000Z-abcdef1",
+                             r.stderr)
+        finally:
+            self.env_extra = {}
+
+    def _boot_bench(self, gcc: str = "gcc-16") -> None:
+        (self.root / "bootstrap.toml").write_text(
+            self.BOOT.replace("'gcc-16'", f"'{gcc}'"))
+
+
+if __name__ == "__main__":
+    unittest.main()

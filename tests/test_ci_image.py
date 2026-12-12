@@ -1178,6 +1178,64 @@ class TestWhatOwes(_Tree):
         finally:
             self.env_extra = {}
 
+    def _legacy(self) -> str:
+        """The legacy global hash of the tree as it now stands."""
+        mod = self._ci_image()
+        with contextlib.chdir(self.root):
+            return mod._legacy_source_hash()
+
+    def _legacy_pin(self, legacy_hash: str) -> "dict[str, str]":
+        """The pin as a pre-per-base adopter has it: one global hash."""
+        pin = self._pinned()
+        for k in ("2204", "2404"):
+            pin.pop(f"CI_IMAGE_SOURCE_HASH_{k}")
+        pin["CI_IMAGE_SOURCE_HASH"] = legacy_hash
+        return pin
+
+    def test_a_legacy_pin_this_tree_matches_owes_nothing(self):
+        """A legacy pin the tree still matches was built from these bytes, so
+        no base owes: the re-vendor push builds nothing, and `migrate` writes
+        the per-base hashes later. Sabotage: the legacy arm is dropped, and
+        both bases owe."""
+        self._arrange()
+        pin = self._legacy_pin(self._legacy())
+        self.assertEqual(
+            self._owing(pin, bases="ubuntu:24.04 ubuntu:22.04"), [])
+
+    def test_a_legacy_pin_whose_hash_moved_owes_every_base(self):
+        """A legacy pin the tree no longer matches owes as it did before.
+        Sabotage: any legacy pin is treated as current, and nothing owes."""
+        self._arrange()
+        pin = self._legacy_pin("0" * 64)
+        self.assertEqual(
+            self._owing(pin, bases="ubuntu:24.04 ubuntu:22.04"),
+            ["ubuntu:24.04", "ubuntu:22.04"])
+
+    def test_check_names_migrate_for_a_legacy_pin(self):
+        """check fails on a legacy pin, and says to run the migrate step
+        rather than a rebuild. Sabotage: the hint is dropped."""
+        self._arrange()
+        (self.root / ".github").mkdir(exist_ok=True)
+        pin = self._legacy_pin(self._legacy())
+        (self.root / ".github/ci-images.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in pin.items()))
+        r = self.run_script("check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("make ci-image-migrate", r.stdout)
+
+    def test_check_says_what_moved(self):
+        """A base whose sources moved is named as moved, with both hashes.
+        Sabotage: the message reverts to one that reads as the opposite."""
+        self._arrange()
+        self.env_extra = {**self.env_extra,
+                          "CI_IMAGE_BASES": "ubuntu:22.04 ubuntu:24.04"}
+        self._committed({**self._pinned(),
+                         "CI_IMAGE_SOURCE_HASH_2404": "f" * 64})
+        r = self.run_script("check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("its sources moved without a repin", r.stdout)
+        self.assertIn("pinned hash: " + "f" * 64, r.stdout)
+
     def _boot_bench(self, gcc: str = "gcc-16") -> None:
         (self.root / "bootstrap.toml").write_text(
             self.BOOT.replace("'gcc-16'", f"'{gcc}'"))

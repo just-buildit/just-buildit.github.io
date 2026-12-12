@@ -30,10 +30,14 @@ and what was built from them:
     digest moves on every rebuild (timestamps, layer ids); this moves only
     when the content does, so it -- not the digest -- decides whether a
     rebuild owes a repin.
-``CI_IMAGE_SOURCE_HASH``
-    a hash of the files the image is built from (the Dockerfile, the
-    optional ``docker/ci-extra.sh``, ``bootstrap.toml``). ``check`` refuses a
-    tree whose sources moved without a repin. ``bootstrap.toml``'s
+``CI_IMAGE_SOURCE_HASH_<key>``
+    per base, a hash of the files that base's image is built from: the
+    Dockerfile, the optional ``docker/ci-extra.sh``, and from
+    ``bootstrap.toml`` only the tables of the groups that base installs
+    (``groups_for``). ``check`` refuses a tree whose sources moved without a
+    repin. A table no base installs is refused outright, so none goes unhashed.
+    A base's groups are one declaration, ``CI_IMAGE_BASE_GROUPS``, which the
+    build and the hash both read. ``bootstrap.toml``'s
     ``[project]`` table is left out: no layer reads it, and it holds the
     release version, so hashing it made every version bump owe a full
     rebuild of every base on both arches (doppler-dsp/doppler#1765).
@@ -43,8 +47,15 @@ inputs; every other build reads the pinned ones.
 
 Subcommands
 -----------
-``source-hash``
-    Print this tree's ``CI_IMAGE_SOURCE_HASH``.
+``source-hash BASE``
+    Print this tree's ``CI_IMAGE_SOURCE_HASH_<key>`` for BASE.
+``groups BASE``
+    Print the groups BASE's image installs (``CI_IMAGE_BASE_GROUPS``, else
+    ``CI_IMAGE_GROUPS``): the one list the build and the hash both read.
+``migrate [--out FILE]``
+    Move a pin from the old global ``CI_IMAGE_SOURCE_HASH`` to the per-base
+    ones, with no rebuild. Refused unless the old hash still matches this
+    tree, which proves the pinned images were built from these bytes.
 ``packager-source-hash``
     Print this tree's ``CI_PACKAGER_SOURCE_HASH`` (HAS_PACKAGER_IMAGE only).
 ``inputs [--refresh]``
@@ -254,8 +265,125 @@ def _group_bytes(path: Path, groups: "list[str]") -> bytes:
     return _tables_kept(path, ours, False)
 
 
-def source_hash() -> str:
-    """Hash every file the image is built from, by name and content."""
+def groups_for(base: str) -> "list[str]":
+    """The bootstrap.toml groups ``base``'s image installs: ONE declaration.
+
+    ``CI_IMAGE_BASE_GROUPS`` names a base's groups as ``tag=group,group``
+    entries, separated by spaces. A base it does not name installs
+    ``CI_IMAGE_GROUPS``. The build passes this list to the Dockerfile, and the
+    base's source hash reads the same list, so the two cannot disagree about
+    what a layer installs.
+
+    >>> import os
+    >>> os.environ["CI_IMAGE_GROUPS"] = "dev docs"
+    >>> os.environ["CI_IMAGE_BASE_GROUPS"] = "ubuntu:26.10=dev,bench"
+    >>> groups_for("ubuntu:26.10"), groups_for("ubuntu:24.04@sha256:x")
+    (['dev', 'bench'], ['dev', 'docs'])
+    """
+    tag = base.split("@", 1)[0]
+    named: "dict[str, list[str]]" = {}
+    for entry in os.environ.get("CI_IMAGE_BASE_GROUPS", "").split():
+        t, sep, names = entry.partition("=")
+        if not sep or not names:
+            sys.exit(
+                f"ci-image: CI_IMAGE_BASE_GROUPS entry {entry!r} is not "
+                "tag=group,..."
+            )
+        if t in named:
+            sys.exit(f"ci-image: CI_IMAGE_BASE_GROUPS names {t} twice")
+        named[t] = names.split(",")
+    groups = named.get(tag) or os.environ.get("CI_IMAGE_GROUPS", "").split()
+    if not groups:
+        sys.exit(
+            f"ci-image: {base} installs no groups (set CI_IMAGE_GROUPS, or "
+            "CI_IMAGE_BASE_GROUPS for this base)"
+        )
+    return groups
+
+
+def orphans(tables: "list[str]", claimed: "set[str]") -> "list[str]":
+    """The groups named by a table no base claims, sorted and unique.
+
+    ``tables`` are the headers ``bootstrap.toml`` holds, as ``_tables_kept``
+    reads them; ``[project]`` (nested or not) is no group and is exempt, since
+    no layer reads it.
+
+    >>> orphans(["dev.apt", "dev.brew", "bench.apt", "project.x"], {"dev"})
+    ['bench']
+    """
+    names = {
+        t.split(".", 1)[0].strip().strip("\"'")
+        for t in tables
+        if not _unread_by_the_image(t)
+    }
+    return sorted(names - claimed)
+
+
+def _refuse_orphans() -> None:
+    """Exit unless every non-[project] table in bootstrap.toml is claimed.
+
+    The one place a table is read for claims, through ``_tables_kept``'s own
+    header reading, so no second parser can disagree about what a header is.
+    A claim is any group a base installs, or a packager group when the
+    packager is on. This is the fail-closed half of the per-base hash: a table
+    no base hashes would be a change no pin could notice.
+    """
+    if not BOOTSTRAP.exists():
+        return
+    tables: "list[str]" = []
+
+    def record(name: str) -> bool:
+        tables.append(name)
+        return False
+
+    _tables_kept(BOOTSTRAP, record, False)
+    claimed = {g for b in bases() for g in groups_for(b)}
+    if packager_on():
+        claimed |= set(os.environ.get("PACKAGER_GROUPS", "").split())
+    lost = orphans(tables, claimed)
+    if lost:
+        sys.exit(
+            f"ci-image: {BOOTSTRAP} has group(s) {', '.join(lost)} that no "
+            "base installs, so no image's hash would cover them. Name them "
+            "in CI_IMAGE_BASE_GROUPS or CI_IMAGE_GROUPS, or move the tables "
+            "under [project] if no layer reads them."
+        )
+
+
+def source_hash(base: str) -> str:
+    """Hash what ``base``'s image is built from: its Dockerfile, the extra,
+    and from ``bootstrap.toml`` only the tables of the groups it installs.
+
+    The group NAMES are hashed too, so changing which groups a base installs
+    moves its hash. A table of a group another base installs is none of this
+    base's business: adding a bench-only group moves the bench base's hash and
+    leaves every other base's pin byte-for-byte (#3712, canonical per-base
+    hash). Fail closed: a table no base claims is refused by
+    ``_refuse_orphans`` before anything is hashed, so no table can be read by
+    nobody.
+    """
+    _refuse_orphans()
+    groups = groups_for(base)
+    h = hashlib.sha256()
+    h.update(("groups " + " ".join(sorted(groups))).encode() + b"\0")
+    for path in (DOCKERFILE, EXTRA):
+        h.update(str(path).encode() + b"\0")
+        h.update(_image_bytes(path))
+        h.update(b"\0")
+    h.update(str(BOOTSTRAP).encode() + b"\0")
+    h.update(_group_bytes(BOOTSTRAP, groups))
+    h.update(b"\0")
+    return h.hexdigest()
+
+
+def _legacy_source_hash() -> str:
+    """The pre-per-base hash: one value over every base's sources, every
+    table of ``bootstrap.toml`` but ``[project]``. Kept for ``migrate`` alone.
+
+    ``migrate`` may move a pin only when this one still matches it: that
+    proves the pinned images were built from exactly these bytes, so the
+    per-base values can be written without a rebuild. Nothing else reads it.
+    """
     h = hashlib.sha256()
     for path in (DOCKERFILE, EXTRA, BOOTSTRAP):
         h.update(str(path).encode() + b"\0")
@@ -473,6 +601,7 @@ def inputs(refresh: bool) -> "dict[str, str]":
     A pin missing any input (a first build) picks it fresh, the same as a
     refresh; nothing ever falls back to a default.
     """
+    _refuse_orphans()
     pin = read_pin()
     out: "dict[str, str]" = {}
     snap = pin.get("CI_APT_SNAPSHOT", "")
@@ -505,8 +634,12 @@ def _pin_keys() -> "list[str]":
     keys = ["CI_APT_SNAPSHOT", "CI_JB_VERSION", "CI_JB_SHA256"]
     for base in bases():
         k = key(base)
-        keys += [f"CI_BASE_{k}", f"CI_IMAGE_{k}", f"CI_IMAGE_FINGERPRINT_{k}"]
-    keys += ["CI_IMAGE_SOURCE_HASH"]
+        keys += [
+            f"CI_BASE_{k}",
+            f"CI_IMAGE_{k}",
+            f"CI_IMAGE_FINGERPRINT_{k}",
+            f"CI_IMAGE_SOURCE_HASH_{k}",
+        ]
     if packager_on():
         # Appended after the CI block, never interleaved: an adopter without
         # the packager keeps its pin byte-for-byte.
@@ -553,8 +686,7 @@ def changed(new: Path) -> bool:
     moved = [
         k
         for k in _pin_keys()
-        if k.startswith("CI_IMAGE_FINGERPRINT_")
-        or k == "CI_IMAGE_SOURCE_HASH"
+        if k.startswith(("CI_IMAGE_FINGERPRINT_", "CI_IMAGE_SOURCE_HASH_"))
         or k in ("CI_PACKAGER_FINGERPRINT", "CI_PACKAGER_SOURCE_HASH")
         if old.get(k) != fresh.get(k)
     ]
@@ -579,17 +711,20 @@ def check() -> int:
     if bad:
         print(f"ci-image-check: {PIN} lacks or misforms {bad}")
         return 1
-    want = source_hash()
-    if pin["CI_IMAGE_SOURCE_HASH"] != want:
-        print(
-            f"ci-image-check: the image's sources ({DOCKERFILE}, {EXTRA}, "
-            f"{BOOTSTRAP}) moved without a repin.\n"
-            f"  pinned: {pin['CI_IMAGE_SOURCE_HASH']}\n"
-            f"  tree:   {want}\n"
-            "  A push of this branch builds the image and commits its pin; "
-            "or dispatch the CI image workflow on it."
-        )
-        return 1
+    for base in bases():
+        k = key(base)
+        want = source_hash(base)
+        if pin[f"CI_IMAGE_SOURCE_HASH_{k}"] != want:
+            print(
+                f"ci-image-check: the sources of {base} ({DOCKERFILE}, "
+                f"{EXTRA}, {BOOTSTRAP}'s groups {' '.join(groups_for(base))}) "
+                "moved without a repin.\n"
+                f"  pinned: {pin[f'CI_IMAGE_SOURCE_HASH_{k}']}\n"
+                f"  tree:   {want}\n"
+                "  A push of this branch builds the image and commits its "
+                "pin; or dispatch the CI image workflow on it."
+            )
+            return 1
     if (
         packager_on()
         and pin["CI_PACKAGER_SOURCE_HASH"] != packager_source_hash()
@@ -605,10 +740,38 @@ def check() -> int:
     return 0
 
 
+def migrate(out: Path) -> None:
+    """Move a pin from the one global source hash to the per-base ones.
+
+    Refused unless the pinned ``CI_IMAGE_SOURCE_HASH`` still equals the old
+    global hash over this tree: that is the proof the pinned images were built
+    from exactly these bytes, and the per-base hashes read a subset of them.
+    So the digests and fingerprints stay, nothing is rebuilt, and each base
+    gets its ``CI_IMAGE_SOURCE_HASH_<key>``. A pin the tree disagrees with is
+    not migrated: it owes a repin, which builds.
+    """
+    pin = read_pin()
+    if pin.get("CI_IMAGE_SOURCE_HASH", "") != _legacy_source_hash():
+        sys.exit(
+            "ci-image: refusing to migrate: the pin's CI_IMAGE_SOURCE_HASH is "
+            "not this tree's sources, so the pinned images were not built "
+            "from them. Repin (a rebuild) instead."
+        )
+    values = {k: v for k, v in pin.items() if k != "CI_IMAGE_SOURCE_HASH"}
+    for base in bases():
+        values[f"CI_IMAGE_SOURCE_HASH_{key(base)}"] = source_hash(base)
+    write_pin(values, out)
+
+
 def main(argv: "list[str]") -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("source-hash")
+    p = sub.add_parser("source-hash")
+    p.add_argument("base")
+    p = sub.add_parser("groups")
+    p.add_argument("base")
+    p = sub.add_parser("migrate")
+    p.add_argument("--out", type=Path, default=PIN)
     sub.add_parser("packager-source-hash")
     p = sub.add_parser("inputs")
     p.add_argument("--refresh", action="store_true")
@@ -626,7 +789,11 @@ def main(argv: "list[str]") -> int:
     a = ap.parse_args(argv)
 
     if a.cmd == "source-hash":
-        print(source_hash())
+        print(source_hash(a.base))
+    elif a.cmd == "groups":
+        print(" ".join(groups_for(a.base)))
+    elif a.cmd == "migrate":
+        migrate(a.out)
     elif a.cmd == "packager-source-hash":
         print(packager_source_hash())
     elif a.cmd == "inputs":

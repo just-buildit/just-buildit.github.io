@@ -2390,7 +2390,13 @@ endif
 #
 #   CI_IMAGE_REPO          the registry repository, e.g. ghcr.io/<org>/<repo>-ci
 #   CI_IMAGE_BASES         base images, one image each (pin keys from digits)
-#   CI_IMAGE_GROUPS        bootstrap.toml groups the image installs
+#   CI_IMAGE_GROUPS        bootstrap.toml groups the image installs, by default
+#   CI_IMAGE_BASE_GROUPS   per base, the groups it installs instead: space-
+#                          separated tag=group,group entries (e.g.
+#                          ubuntu:26.10=dev,clang-rt,bench). The build and the
+#                          base's source hash both read it (ci-image.py
+#                          groups_for), so a base's pin moves only with its
+#                          own groups
 #   CI_IMAGE_SMOKE_TARGET  a make target run INSIDE each new image, on both
 #                          arches, before it is pinned; empty runs none
 #   CI_IMAGE_LANDING       pr: open a repin PR (the org lets Actions);
@@ -2413,11 +2419,12 @@ endif
 # optional docker/ci-extra.sh, whose --fingerprint lines join the fingerprint.
 ifeq ($(HAS_CI_IMAGE),1)
 STD_TARGETS += ci-image-config ci-image-check ci-image-build ci-image-smoke \
-               ci-image-base ci-shell
+               ci-image-base ci-image-migrate ci-shell
 
 CI_IMAGE_REPO         ?=
 CI_IMAGE_BASES        ?= ubuntu:24.04
 CI_IMAGE_GROUPS       ?= dev
+CI_IMAGE_BASE_GROUPS  ?=
 CI_IMAGE_SMOKE_TARGET ?=
 CI_IMAGE_LANDING      ?= pr
 CI_IMAGE_CI_WORKFLOW  ?= ci.yml
@@ -2432,6 +2439,8 @@ VENDORED_FILES        += scripts/ci-image.py docker/ci.Dockerfile \
 $(call _std_require,CI_IMAGE_REPO,HAS_CI_IMAGE)
 
 _std_ci_image = CI_IMAGE_BASES='$(CI_IMAGE_BASES)' \
+    CI_IMAGE_GROUPS='$(CI_IMAGE_GROUPS)' \
+    CI_IMAGE_BASE_GROUPS='$(CI_IMAGE_BASE_GROUPS)' \
     CI_IMAGE_BASE_REGISTRY='$(CI_IMAGE_BASE_REGISTRY)' \
     CI_IMAGE_BASE_MIRROR='$(CI_IMAGE_BASE_MIRROR)' python3 scripts/ci-image.py
 
@@ -2446,7 +2455,8 @@ ci-image-check: ## Fail unless CI_IMAGE_PIN pins an image built from this tree
 # What the workflow reads, so the Makefile is the one place these are set.
 ci-image-config: ## Print the CI image settings as KEY=VALUE (plumbing)
 	@printf '%s\n' 'repo=$(CI_IMAGE_REPO)' 'bases=$(CI_IMAGE_BASES)' \
-	    'groups=$(CI_IMAGE_GROUPS)' 'smoke=$(CI_IMAGE_SMOKE_TARGET)' \
+	    'groups=$(CI_IMAGE_GROUPS)' 'base_groups=$(CI_IMAGE_BASE_GROUPS)' \
+	    'smoke=$(CI_IMAGE_SMOKE_TARGET)' \
 	    'landing=$(CI_IMAGE_LANDING)' 'ci_workflow=$(CI_IMAGE_CI_WORKFLOW)' \
 	    'base_registry=$(CI_IMAGE_BASE_REGISTRY)' \
 	    'base_mirror=$(CI_IMAGE_BASE_MIRROR)' \
@@ -2463,11 +2473,12 @@ ci-image-build: ## [BASE=<image>] Build a CI image locally from the pinned input
 	 k=$$($(_std_ci_image) key "$$base"); \
 	 eval "$$($(_std_ci_image) inputs)"; \
 	 ref=$$($(_std_ci_image) source "$$(eval echo "\$$CI_BASE_$$k")"); \
+	 groups=$$($(_std_ci_image) groups "$$base"); \
 	 docker buildx build --load -f docker/ci.Dockerfile \
 	   --build-arg BASE="$$ref" --build-arg APT_SNAPSHOT="$$CI_APT_SNAPSHOT" \
 	   --build-arg JB_VERSION="$$CI_JB_VERSION" \
 	   --build-arg JB_SHA256="$$CI_JB_SHA256" \
-	   --build-arg CI_IMAGE_GROUPS='$(CI_IMAGE_GROUPS)' \
+	   --build-arg CI_IMAGE_GROUPS="$$groups" \
 	   -t "ci-image:$$k" .
 
 # Where the build fetches a pinned base from: the base itself, or under
@@ -2478,6 +2489,12 @@ ci-image-build: ## [BASE=<image>] Build a CI image locally from the pinned input
 ci-image-base: ## REF=<pinned base> Print where to fetch a pinned base from
 	@test -n '$(REF)' || { echo "usage: make ci-image-base REF=<base@digest>"; exit 1; }
 	@$(_std_ci_image) source '$(REF)'
+
+# Move a pin from the old single CI_IMAGE_SOURCE_HASH to the per-base ones.
+# No rebuild: refused unless the old hash still matches this tree's sources,
+# which proves the pinned images were built from exactly those bytes.
+ci-image-migrate: ## Move CI_IMAGE_PIN to per-base source hashes, no rebuild
+	@$(_std_ci_image) migrate --out '$(CI_IMAGE_PIN)'
 
 # Run INSIDE an image (IMAGE=<ref>), as CI_IMAGE_USER, on this checkout.
 ci-image-smoke: ## IMAGE=<ref> Run CI_IMAGE_SMOKE_TARGET inside an image

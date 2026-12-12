@@ -37,10 +37,11 @@ GOOD = {
     "CI_BASE_2404": f"ubuntu:24.04@{D}",
     "CI_IMAGE_2404": f"ghcr.io/o/r-ci@{D}",
     "CI_IMAGE_FINGERPRINT_2404": "c" * 64,
+    "CI_IMAGE_SOURCE_HASH_2404": "e" * 64,
     "CI_BASE_2204": f"ubuntu:22.04@{D}",
     "CI_IMAGE_2204": f"ghcr.io/o/r-ci@{D}",
     "CI_IMAGE_FINGERPRINT_2204": "d" * 64,
-    "CI_IMAGE_SOURCE_HASH": "e" * 64,
+    "CI_IMAGE_SOURCE_HASH_2204": "e" * 64,
 }
 
 
@@ -58,19 +59,33 @@ class _Tree(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    #: Per-test overrides of the group declaration (CI_IMAGE_BASE_GROUPS).
+    env_extra: "dict[str, str]" = {}
+
     def run_script(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
+        # The group declaration is set here, never inherited: the default is
+        # the dev group for every base, as doppler's Makefile declares it.
+        env = {**os.environ, "CI_IMAGE_BASES": BASES, "CI_IMAGE_GROUPS": "dev",
+               "CI_IMAGE_BASE_GROUPS": ""}
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             cwd=self.root, input=stdin, capture_output=True, text=True,
-            env={**os.environ, "CI_IMAGE_BASES": BASES},
+            env={**env, **self.env_extra},
         )
 
     def write_pin(self, values: "dict[str, str]", out: str = ".github/ci-images.env") -> subprocess.CompletedProcess:
         lines = "".join(f"{k}={v}\n" for k, v in values.items())
         return self.run_script("write-pin", "--out", out, stdin=lines)
 
-    def source_hash(self) -> str:
-        return self.run_script("source-hash").stdout.strip()
+    def source_hash(self, base: str = "ubuntu:24.04") -> str:
+        r = self.run_script("source-hash", base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def source_hashes(self) -> "dict[str, str]":
+        """The pin's per-base source hash keys, for each base in BASES."""
+        return {f"CI_IMAGE_SOURCE_HASH_{k}": self.source_hash(b)
+                for k, b in (("2404", "ubuntu:24.04"), ("2204", "ubuntu:22.04"))}
 
 
 class TestThePin(_Tree):
@@ -111,7 +126,7 @@ class TestWhatOwesARepin(_Tree):
             self._changed(CI_IMAGE_FINGERPRINT_2204="9" * 64), "changed=1")
 
     def test_moved_sources_owe_a_repin(self):
-        self.assertEqual(self._changed(CI_IMAGE_SOURCE_HASH="9" * 64),
+        self.assertEqual(self._changed(CI_IMAGE_SOURCE_HASH_2204="9" * 64),
                          "changed=1")
 
 
@@ -132,7 +147,7 @@ class TestTheSourceHash(_Tree):
     def test_check_refuses_a_pin_from_other_sources(self):
         self.assertNotEqual(self.run_script("check").returncode, 0,
                             "no pin must fail, not pass")
-        self.write_pin({**GOOD, "CI_IMAGE_SOURCE_HASH": self.source_hash()})
+        self.write_pin({**GOOD, **self.source_hashes()})
         self.assertEqual(self.run_script("check").returncode, 0)
         (self.root / "bootstrap.toml").write_text("[dev.apt]\n# moved\n")
         r = self.run_script("check")
@@ -157,7 +172,7 @@ class TestTheSourceHash(_Tree):
         """doppler-dsp/doppler#1765: a release bumped the hash it never fed."""
         h = self._boot("0.1.0")
         self.assertEqual(self._boot("0.2.0"), h)
-        self.write_pin({**GOOD, "CI_IMAGE_SOURCE_HASH": h})
+        self.write_pin({**GOOD, **self.source_hashes()})
         self.assertEqual(self.run_script("check").returncode, 0)
 
     def test_a_table_after_project_still_moves_it(self):
@@ -225,7 +240,8 @@ class TestThePackagerFamily(_Tree):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             cwd=self.root, input=stdin, capture_output=True, text=True,
-            env={**os.environ, "CI_IMAGE_BASES": BASES, **PACKAGER_ON},
+            env={**os.environ, "CI_IMAGE_BASES": BASES, "CI_IMAGE_GROUPS": "dev",
+                 "CI_IMAGE_BASE_GROUPS": "", **PACKAGER_ON},
         )
 
     def pin_on(self, values: "dict[str, str]", out: str = ".github/ci-images.env"):
@@ -234,6 +250,13 @@ class TestThePackagerFamily(_Tree):
 
     def packager_hash(self) -> str:
         return self.run_on("packager-source-hash").stdout.strip()
+
+    def source_hash(self, base: str = "ubuntu:24.04") -> str:
+        """The CI base's hash with the packager on: its groups are claimed,
+        so the packager tables this class writes are not orphans."""
+        r = self.run_on("source-hash", base)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
 
     def test_a_dev_group_edit_owes_the_packager_nothing(self):
         """Only the packager's own groups feed its hash (one declaration)."""
@@ -277,7 +300,7 @@ class TestThePackagerFamily(_Tree):
 
     def test_off_a_pin_without_the_packager_keys_is_still_complete(self):
         """The flag off must not demand packager keys: an adopter is unchanged."""
-        self.write_pin({**GOOD, "CI_IMAGE_SOURCE_HASH": self.source_hash()})
+        self.write_pin({**GOOD, **self.source_hashes()})
         self.assertEqual(self.run_script("check").returncode, 0)
 
     def test_on_a_pin_missing_a_packager_key_is_refused(self):
@@ -309,11 +332,11 @@ class TestThePackagerFamily(_Tree):
                 seen.add(h)
 
     def test_check_refuses_a_packager_pin_from_other_sources(self):
-        self.pin_on({**PACKAGER_GOOD, "CI_IMAGE_SOURCE_HASH": self.source_hash()})
+        self.pin_on({**PACKAGER_GOOD, **self.source_hashes()})
         r = self.run_on("check")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("packager's sources", r.stdout)
-        self.pin_on({**PACKAGER_GOOD, "CI_IMAGE_SOURCE_HASH": self.source_hash(),
+        self.pin_on({**PACKAGER_GOOD, **self.source_hashes(),
                      "CI_PACKAGER_SOURCE_HASH": self.packager_hash()})
         self.assertEqual(self.run_on("check").returncode, 0)
 
@@ -499,6 +522,83 @@ class TestTheBaseSource(_Tree):
         )
         self.assertEqual(sorted(self.asked()),
                          sorted(f"{REG}/{b}" for b in BASES.split()))
+
+
+class TestPerBaseSourceHash(_Tree):
+    """#3712: each base's hash reads its own groups, through one declaration."""
+
+    BOOT = "[dev.apt]\npackages = ['jq']\n\n[bench.apt]\npackages = ['gcc-16']\n"
+
+    def _boot(self, bench: str = "gcc-16") -> None:
+        (self.root / "bootstrap.toml").write_text(
+            self.BOOT.replace("'gcc-16'", f"'{bench}'"))
+
+    def test_a_group_one_base_installs_moves_only_that_base(self):
+        """Adding bench to 26.10 owes 26.10 a repin and 22.04/24.04 nothing."""
+        self._boot()
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        h24, h22 = self.source_hash("ubuntu:24.04"), self.source_hash("ubuntu:22.04")
+        self._boot("gcc-17")
+        self.assertNotEqual(self.source_hash("ubuntu:24.04"), h24)
+        self.assertEqual(self.source_hash("ubuntu:22.04"), h22,
+                         "a group the base does not install moved its hash")
+
+    def test_a_table_no_base_installs_is_refused_not_unhashed(self):
+        """Fail closed: a group nothing installs is refused, never hashed by
+        nobody. Sabotage: skip _refuse_orphans and this goes red."""
+        self._boot()
+        r = self.run_script("source-hash", "ubuntu:24.04")
+        self.assertNotEqual(r.returncode, 0, "an orphan table was hashed")
+        self.assertIn("bench", r.stderr)
+        self.assertNotEqual(self.run_script("check").returncode, 0)
+
+    def test_migrate_moves_the_pin_with_no_rebuild(self):
+        """The old global hash matches this tree, so the per-base values are
+        written beside the same digests and fingerprints, and check passes."""
+        (self.root / "bootstrap.toml").write_text("[dev.apt]\npackages = ['jq']\n")
+        import importlib.util
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.root)
+            spec = importlib.util.spec_from_file_location("_t_ci_image", SCRIPT)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            legacy = mod._legacy_source_hash()
+        finally:
+            os.chdir(cwd)
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": ""}
+        # A legacy pin is the file the old script wrote, so it is written as
+        # text: write-pin keeps only the keys the per-base schema lists.
+        legacy_pin = "".join(f"{k}={v}\n" for k, v in GOOD.items()) + \
+            f"CI_IMAGE_SOURCE_HASH={legacy}\n"
+        legacy_pin = "".join(
+            ln + "\n" for ln in legacy_pin.splitlines()
+            if not ln.startswith(("CI_IMAGE_SOURCE_HASH_",)))
+        (self.root / ".github").mkdir(exist_ok=True)
+        (self.root / ".github/ci-images.env").write_text(legacy_pin)
+        r = self.run_script("migrate", "--out", ".github/ci-images.env")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pin = (self.root / ".github/ci-images.env").read_text()
+        self.assertNotIn("CI_IMAGE_SOURCE_HASH=", pin)
+        for k in ("CI_IMAGE_2404", "CI_IMAGE_FINGERPRINT_2404",
+                  "CI_IMAGE_2204", "CI_IMAGE_FINGERPRINT_2204", "CI_BASE_2404"):
+            self.assertIn(f"{k}={GOOD[k]}\n", pin, k)
+        self.assertEqual(self.run_script("check").returncode, 0)
+
+    def test_migrate_refuses_a_pin_the_tree_does_not_match(self):
+        """A pin not built from these sources owes a repin, which builds."""
+        self._boot()
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": ""}
+        (self.root / ".github").mkdir(exist_ok=True)
+        (self.root / ".github/ci-images.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in GOOD.items()
+                    if not k.startswith("CI_IMAGE_SOURCE_HASH_"))
+            + f"CI_IMAGE_SOURCE_HASH={'9' * 64}\n")
+        before = (self.root / ".github/ci-images.env").read_text()
+        r = self.run_script("migrate", "--out", ".github/ci-images.env")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Repin", r.stderr)
+        self.assertEqual((self.root / ".github/ci-images.env").read_text(), before)
 
 
 class TestThePackagerDockerfile(unittest.TestCase):

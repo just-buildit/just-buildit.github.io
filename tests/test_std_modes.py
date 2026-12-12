@@ -198,6 +198,11 @@ class AdopterModes(unittest.TestCase):
                 out = r.stdout + r.stderr
                 self.assertEqual(r.returncode, 0, out)
                 self.assertIn("mode NOT checked on 1 untracked", out)
+                # Without the `have != ?` guard the update runs a doomed
+                # `git update-index --cacheinfo` and then claims the mode
+                # changed; the exit code above is the second witness.
+                self.assertNotIn("cacheinfo", out)
+                self.assertNotIn("mode    plain.txt", out)
 
 
 class CanonicalModes(unittest.TestCase):

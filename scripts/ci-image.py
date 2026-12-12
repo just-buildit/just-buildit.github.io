@@ -49,7 +49,8 @@ and what was built from them:
     rebuild of every base on both arches (doppler-dsp/doppler#1765).
 
 Only a refresh (the weekly run, or a dispatch asking for one) picks new
-inputs; every other build reads the pinned ones.
+inputs, and builds every base; every other run reads the pinned inputs and
+builds only the bases its pin says owe.
 
 Subcommands
 -----------
@@ -84,8 +85,33 @@ Subcommands
     differ from the pin's, else ``changed=0``. The weekly run repins only on
     ``changed=1``: a new snapshot date alone is not a change.
 ``check``
-    Fail unless the pin is complete and well formed and its source hash is
-    this tree's.
+    Fail unless the pin is complete and well formed, its overrides are valid,
+    and each base's ``CI_IMAGE_SOURCE_HASH_<key>`` is this tree's. A legacy
+    pin this tree still matches is refused with the migrate step to run.
+``owing [--all]``
+    Print the bases that owe a rebuild, space-separated: a base whose pin
+    keys are missing or misformed, whose pinned digest is for another tag, or
+    whose source hash moved. ``--all`` (a refresh) lists every base.
+``packager-owes [--all]``
+    Print ``1`` when the packager owes (its keys or sources moved, or
+    ``--all``), else ``0``. Off means ``0``.
+``assemble --owing "BASES" --packager-owes 0|1 --out FILE``
+    Read the fresh ``KEY=VALUE`` lines on stdin and write the new pin: the
+    fresh lines for the bases built, the committed lines, byte for byte, for
+    the rest. Refused when an owing base was not built, or a built base or
+    packager lacks a fresh key.
+``tag BASE``
+    Print the image tag for BASE: its own snapshot and ``GITHUB_SHA``'s seven
+    characters.
+``snapshot BASE``
+    Print the apt snapshot BASE is built from (its override, else the global).
+``env``
+    Print the environment every call runs in, as ``export`` lines, for the
+    workflow to ``eval``. Make's helpers set the same names, so the two cannot
+    disagree.
+``matrix --owing "BASES"``
+    Print the build matrix JSON: one entry per owing base and arch, each with
+    its key, runner, groups and tag.
 
 Stdlib only, like every vendored script, so it runs before anything is
 installed.
@@ -108,6 +134,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -824,6 +851,78 @@ def write_pin(values: "dict[str, str]", out: Path) -> None:
     out.write_text(HEADER + "".join(lines), encoding="utf-8")
 
 
+#: Every variable the script reads from make, so ``env`` can print them.
+ENV_NAMES = (
+    "CI_IMAGE_BASES",
+    "CI_IMAGE_GROUPS",
+    "CI_IMAGE_BASE_GROUPS",
+    "CI_IMAGE_BASE_REGISTRY",
+    "CI_IMAGE_BASE_MIRROR",
+    "PACKAGER_IMAGE_ENABLED",
+    "PACKAGER_GROUPS",
+    "PACKAGER_BASE_AMD64",
+    "PACKAGER_BASE_ARM64",
+)
+
+
+def env_exports() -> str:
+    """The environment make gives every call, as ``export`` lines for ``eval``.
+
+    The workflow evals this rather than setting its own copy, so a step that
+    calls the script sees what a make recipe sees. Values are shell-quoted,
+    so a base list with spaces survives the eval.
+
+    >>> import os
+    >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04 ubuntu:26.10"
+    >>> "export CI_IMAGE_BASES='ubuntu:24.04 ubuntu:26.10'" in env_exports()
+    True
+    """
+    return "".join(
+        f"export {n}={shlex.quote(os.environ.get(n, ''))}\n" for n in ENV_NAMES
+    )
+
+
+def matrix(owing_list: "list[str]") -> str:
+    """The build matrix JSON for the bases that owe: one entry per base and
+    arch, each with the base's own tag. An empty list is ``{"include": []}``;
+    the build job's ``if`` never runs it.
+
+    >>> import os
+    >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04"
+    >>> os.environ["CI_IMAGE_GROUPS"] = "dev"
+    >>> json.loads(matrix([]))
+    {'include': []}
+    """
+    entries = []
+    for base in owing_list:
+        if base not in bases():
+            sys.exit(f"ci-image: {base} is not a listed base")
+        for arch, runs_on in (
+            ("amd64", "ubuntu-latest"),
+            ("arm64", "ubuntu-24.04-arm"),
+        ):
+            entries.append(
+                {
+                    "base": base,
+                    "key": key(base),
+                    "arch": arch,
+                    "runs_on": runs_on,
+                    "groups": " ".join(groups_for(base)),
+                    "tag": tag_for(base),
+                }
+            )
+    return json.dumps({"include": entries}, separators=(",", ":"))
+
+
+def tag_for(base: str) -> str:
+    """The image tag a base is built and pinned under: its own snapshot, and
+    the commit's short sha (``GITHUB_SHA``, as the workflow sets it)."""
+    sha = os.environ.get("GITHUB_SHA", "")
+    if not sha:
+        sys.exit("ci-image: tag needs GITHUB_SHA")
+    return f"{snapshot_for(base, dict(os.environ))}-{sha[:7]}"
+
+
 def changed(new: Path) -> bool:
     """Did the content or the sources move? A new snapshot alone did not."""
     old, fresh = read_pin(), read_pin(new)
@@ -1091,6 +1190,9 @@ def main(argv: "list[str]") -> int:
     p.add_argument("--out", type=Path, default=PIN)
     p = sub.add_parser("tag")
     p.add_argument("base")
+    sub.add_parser("env")
+    p = sub.add_parser("matrix")
+    p.add_argument("--owing", default="")
     p = sub.add_parser("snapshot")
     p.add_argument("base")
     p = sub.add_parser("source")
@@ -1120,10 +1222,11 @@ def main(argv: "list[str]") -> int:
     elif a.cmd == "packager-owes":
         print(int(packager_owes(read_pin(), a.all)))
     elif a.cmd == "tag":
-        sha = os.environ.get("GITHUB_SHA", "")
-        if not sha:
-            sys.exit("ci-image: tag needs GITHUB_SHA")
-        print(f"{snapshot_for(a.base, dict(os.environ))}-{sha[:7]}")
+        print(tag_for(a.base))
+    elif a.cmd == "env":
+        sys.stdout.write(env_exports())
+    elif a.cmd == "matrix":
+        print(matrix(a.owing.split()))
     elif a.cmd == "snapshot":
         print(snapshot_for(a.base, dict(os.environ)))
     elif a.cmd == "key":

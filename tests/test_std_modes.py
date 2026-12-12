@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import unittest
 
+HANG_SECONDS = 60
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STD = ROOT / "standard.mk"
 
@@ -112,18 +113,27 @@ class AdopterModes(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
         if shim is not None:
             env["PATH"] = str(shim) + os.pathsep + env["PATH"]
-        return subprocess.run(
-            ["make", "-s", "--no-print-directory", "-C", str(self.app),
-             target],
-            env=env,
-            capture_output=True,
-            text=True,
-            # make's messages carry an em dash; the Windows default codec
-            # (cp1252) cannot decode it and the reader thread dies.
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-        )
+        try:
+            return subprocess.run(
+                ["make", "-s", "--no-print-directory", "-C", str(self.app),
+                 target],
+                env=env,
+                capture_output=True,
+                text=True,
+                # make's messages carry an em dash; the Windows default codec
+                # (cp1252) cannot decode it and the reader thread dies.
+                encoding="utf-8",
+                errors="replace",
+                # A normal run takes a second or two. A hang (a recipe that
+                # re-execs itself over a file it keeps rewriting) is a
+                # failure with a name, not a stalled suite.
+                timeout=HANG_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail(
+                f"make {target} hung for {HANG_SECONDS}s: a recipe that "
+                "never finishes, such as a re-exec loop, is a failure"
+            )
 
     def test_right_modes_pass(self) -> None:
         # The control: a red run below is the mode and nothing else.
@@ -400,6 +410,65 @@ class AdopterModes(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0, out)
         self.assertEqual((self.tmp / "count").read_text(), "x\nx\n", out)
         self.assertEqual(self.index_state(), before, out)
+        self.assertFalse(
+            (self.app / ".git" / "index.lock").exists(),
+            "the failed run left its index.lock behind",
+        )
+
+
+    def test_the_mode_follows_the_new_content_both_ways(self) -> None:
+        # #305: phase 1 reads the content rule from the FETCHED copy; the
+        # file on disk is still the old one. Canonical drops the #! of an
+        # installed script and gives a data file one. Reading the old bytes
+        # would keep both modes as they were.
+        (self.canon / "tool.sh").write_text("no shebang any more\n")
+        (self.canon / "plain.txt").write_text("#!/bin/sh\necho new\n")
+        r = self.make("standard-update")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.modes()["tool.sh"], "100644", out)
+        self.assertEqual(self.modes()["plain.txt"], "100755", out)
+        self.assertIn("mode    tool.sh (no #!, now not executable)", out)
+        self.assertIn("mode    plain.txt (starts with #!, now executable)", out)
+        if os.name == "posix":  # Windows has no executable bit to read
+            self.assertFalse((self.app / "tool.sh").stat().st_mode & 0o111)
+            self.assertTrue((self.app / "plain.txt").stat().st_mode & 0o111)
+
+    def test_an_unmerged_entry_is_refused(self) -> None:
+        # An unmerged path has three stage lines, not one mode; reading it
+        # as one is a shell syntax error, and guessing is worse.
+        mode, oid = self.entry("tool.sh")
+        stages = "".join(
+            f"{mode} {oid} {n}\ttool.sh\n" for n in (1, 2, 3)
+        )
+        subprocess.run(
+            ["git", "-C", str(self.app), "update-index", "--index-info"],
+            input=(f"0 {'0' * len(oid)}\ttool.sh\n" + stages).encode(),
+            check=True,
+            timeout=60,
+        )
+        for target in ("standard-check", "standard-update"):
+            with self.subTest(target=target):
+                r = self.make(target)
+                out = r.stdout + r.stderr
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertIn("tool.sh is unmerged; resolve it first", out)
+                self.assertNotIn("syntax error", out)
+
+    def test_a_held_index_lock_refuses_before_touching_anything(self) -> None:
+        # Git's own protocol: another git holds index.lock, so this one must
+        # not rewrite the index, and must not have replaced a file first.
+        self.drift_canonical()
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        lock = self.app / ".git" / "index.lock"
+        lock.write_text("")
+        before = self.tree_state()
+        r = self.make("standard-update")
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertIn("index.lock exists", out)
+        self.assertEqual(self.tree_state(), before, out)
+        self.assertTrue(lock.exists(), "the other git's lock was removed")
 
 
 class RuleAgreement(unittest.TestCase):

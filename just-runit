@@ -143,10 +143,10 @@ _md5() {
 # ---- secret: encrypted secrets, gpg or age (#229) ----------------------------
 #
 # `just-runit secret` stores a secret encrypted under
-# ${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg or NAME.age, and hands
-# it to one command. Everything here is shared by both backends -- prompting,
+# ${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg, NAME.age or NAME.creds,
+# and hands it to one command. Everything here is shared by the backends -- prompting,
 # the terminal refusal, env injection, file modes, listing -- except the four
-# functions _secret_{enc,dec}_{gpg,age}. A file's extension is its backend:
+# functions _secret_{enc,dec}_{gpg,age,creds}. A file's extension is its backend:
 # every command after `set` reads it off the file, never off the config, so a
 # store holding both kinds works whatever default_backend says now.
 #
@@ -161,7 +161,7 @@ _SECRET_HELP="Usage: just-runit secret <command> [ARGS...]
   Store a secret encrypted with gpg or age, and use it in one command.
 
 Commands:
-  set NAME [--backend gpg|age]
+  set NAME [--backend gpg|age|creds]
                  Encrypt the value on stdin, or typed at a no-echo prompt
                  on a terminal. Never from an argument. An empty value
                  is refused, and an existing secret is left as it was.
@@ -173,15 +173,17 @@ Commands:
                  drops them.
   list           Names and backends, never values.
   rm NAME...     Delete secrets.
-  migrate NAME --to gpg|age
-                 Re-encrypt NAME with the other backend.
+  migrate NAME --to gpg|age|creds
+                 Re-encrypt NAME with another backend.
   rekey [NAME...]
                  Re-encrypt to the current recipients (default: all).
 
 Files:
-  \${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg or NAME.age
+  \${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg, NAME.age or NAME.creds
                  The store: directory 700, files 600. The extension is
-                 the backend.
+                 the backend. creds is systemd-creds (systemd 256+): the
+                 secret is bound to your user and, where there is one, the
+                 machine's TPM2, so no key file exists. Linux with systemd.
   \${XDG_CONFIG_HOME:-~/.config}/jb/secrets/recipients
                  One 'KEY VALUE' per line; '#' starts a comment line:
                    gpg FINGERPRINT      a gpg recipient, its full 40-hex
@@ -190,15 +192,18 @@ Files:
                                         the absolute path of a recipients
                                         file (~/ counts)
                    identity PATH        an age identity file, absolute
-                                        (age-keygen's output, or an ssh
-                                        private key)
-                   default_backend gpg|age
+                                        (age-keygen's output, an ssh
+                                        private key, or an age-plugin-tpm
+                                        identity: a TPM-sealed handle, not
+                                        a raw key)
+                   default_backend gpg|age|creds
                  It must be yours and not writable by others, and an
                  identity file not readable by others (not checked on
                  Windows, which has no Unix modes).
                  With no gpg recipients, gpg encrypts to your own key.
                  With no default_backend: gpg when you have a gpg secret
-                 key, else age.
+                 key, else creds when systemd-creds can (no key file),
+                 else age.
 
 Examples:
   printf '%s' \"\$TOKEN\" | just-runit secret set GH_TOKEN
@@ -272,6 +277,11 @@ _secret_abs() { [[ $1 == /* ]]; }
 # _secret_need BACKEND -- the backend's tool is installed, or one error line
 # saying what to install.
 _secret_need() {
+	if [[ $1 == creds ]]; then
+		_secret_creds_ok ||
+			_secret_err "creds needs systemd-creds 256 or newer (--user), on a machine running systemd: use gpg or age instead"
+		return 0
+	fi
 	command -v "$1" >/dev/null 2>&1 && return 0
 	local pkg="$1"
 	[[ $1 == gpg ]] && pkg="gnupg"
@@ -355,6 +365,42 @@ _secret_dec_age() {
 	age --decrypt "${args[@]}" "$1"
 }
 
+# systemd-creds, the backend with no key file: `--user` encrypts to a key
+# systemd derives for this user (and the machine's TPM2 when it has one), so
+# there is nothing on disk to copy off. The credential is also bound to a
+# name; it is the secret's NAME, read back off the file's own name
+# (.NAME.creds.PID while it is being written, NAME.creds once stored), so a
+# renamed file no longer decrypts. systemd 256 added --user.
+_secret_creds_ok() {
+	local v
+	command -v systemd-creds >/dev/null 2>&1 || return 1
+	# JB_SYSTEMD_RUN_DIR: a test steering; /run/systemd/system exists only
+	# while systemd is the init (not in a container, not in WSL without it).
+	[[ -d ${JB_SYSTEMD_RUN_DIR:-/run/systemd/system} ]] || return 1
+	v="$(systemd-creds --version 2>/dev/null | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')"
+	[[ -n ${v} && ${v} -ge 256 ]]
+}
+
+# _secret_creds_name FILE -- the secret's NAME from its file name.
+_secret_creds_name() {
+	local base="${1##*/}"
+	base="${base#.}"
+	if [[ ${base} == *.creds ]]; then
+		base="${base%.creds}"
+	else
+		base="${base%.creds.*}"
+	fi
+	printf '%s\n' "${base}"
+}
+
+_secret_enc_creds() {
+	systemd-creds encrypt --user --name="$(_secret_creds_name "$1")" - "$1"
+}
+
+_secret_dec_creds() {
+	systemd-creds decrypt --user --name="$(_secret_creds_name "$1")" "$1" -
+}
+
 # ---- shared -----------------------------------------------------------------
 
 # _secret_call enc|dec BACKEND ARG -- run the backend function with its
@@ -394,23 +440,27 @@ _secret_name_ok() {
 
 _secret_backend_ok() {
 	case "$1" in
-	gpg | age) ;;
-	*) _secret_err "unknown backend '$1' (gpg or age)" ;;
+	gpg | age | creds) ;;
+	*) _secret_err "unknown backend '$1' (gpg, age or creds)" ;;
 	esac
 }
 
 # _secret_file NAME -- the one stored file for NAME. Its extension is the
 # backend: ${file##*.}.
 _secret_file() {
-	local dir found=()
+	local dir found=() ext both=""
 	_secret_name_ok "$1"
 	dir="$(_secret_dir)"
-	[[ -f "${dir}/$1.gpg" ]] && found+=("${dir}/$1.gpg")
-	[[ -f "${dir}/$1.age" ]] && found+=("${dir}/$1.age")
+	for ext in gpg age creds; do
+		[[ -f "${dir}/$1.${ext}" ]] && found+=("${dir}/$1.${ext}")
+	done
 	case ${#found[@]} in
 	0) _secret_err "no secret '$1' (see: just-runit secret list)" ;;
 	1) printf '%s\n' "${found[0]}" ;;
-	*) _secret_err "'$1' is stored twice, as $1.gpg and $1.age: remove one file" ;;
+	*)
+		for ext in "${found[@]}"; do both+="${both:+ and }${ext##*/}"; done
+		_secret_err "'$1' is stored twice, as ${both}: remove one file"
+		;;
 	esac
 }
 
@@ -425,6 +475,9 @@ _secret_default_backend() {
 		printf '%s\n' "${b}"
 	elif _secret_gpg_has_key; then
 		printf 'gpg\n'
+	elif _secret_creds_ok; then
+		# No key file to leave on disk, and nothing to generate.
+		printf 'creds\n'
 	else
 		printf 'age\n'
 	fi
@@ -434,8 +487,7 @@ _secret_default_backend() {
 # temporary file beside it (ciphertext only), so a failure leaves the old
 # value in place. NAME under the other backend goes once this one is in.
 _secret_store() {
-	local name="$1" backend="$2" dir tmp other=age
-	[[ ${backend} == age ]] && other=gpg
+	local name="$1" backend="$2" dir tmp other
 	dir="$(_secret_dir)"
 	mkdir -p "${dir}"
 	chmod 700 "${dir}"
@@ -446,7 +498,9 @@ _secret_store() {
 	fi
 	chmod 600 "${tmp}"
 	mv -f "${tmp}" "${dir}/${name}.${backend}"
-	rm -f "${dir:?}/${name:?}.${other}"
+	for other in gpg age creds; do
+		[[ ${other} == "${backend}" ]] || rm -f "${dir:?}/${name:?}.${other}"
+	done
 }
 
 _secret_set() {
@@ -463,7 +517,7 @@ _secret_set() {
 			break
 			;;
 		--backend)
-			[[ $# -ge 2 ]] || _secret_err "--backend needs gpg or age"
+			[[ $# -ge 2 ]] || _secret_err "--backend needs gpg, age or creds"
 			backend="$2"
 			shift 2
 			;;
@@ -480,11 +534,11 @@ _secret_set() {
 		esac
 	done
 	[[ -n ${name} ]] ||
-		_secret_err "usage: just-runit secret set NAME [--backend gpg|age]"
+		_secret_err "usage: just-runit secret set NAME [--backend gpg|age|creds]"
 	_secret_name_ok "${name}"
 	if [[ -z ${backend} ]]; then
 		# A secret already stored keeps its backend.
-		for file in "$(_secret_dir)/${name}".{gpg,age}; do
+		for file in "$(_secret_dir)/${name}".{gpg,age,creds}; do
 			[[ -f ${file} ]] && backend="${file##*.}"
 		done
 		[[ -n ${backend} ]] || backend="$(_secret_default_backend)"
@@ -590,7 +644,7 @@ _secret_list() {
 	local dir file name
 	dir="$(_secret_dir)"
 	[[ -d ${dir} ]] || return 0
-	for file in "${dir}"/*.gpg "${dir}"/*.age; do
+	for file in "${dir}"/*.gpg "${dir}"/*.age "${dir}"/*.creds; do
 		[[ -f ${file} ]] || continue
 		name="${file##*/}"
 		printf '%s %s\n' "${name%.*}" "${file##*.}"
@@ -604,7 +658,7 @@ _secret_rm() {
 	for name in "$@"; do
 		_secret_name_ok "${name}"
 		removed=0
-		for file in "${dir:?}/${name:?}".{gpg,age}; do
+		for file in "${dir:?}/${name:?}".{gpg,age,creds}; do
 			if [[ -f ${file} ]]; then
 				rm -f "${file:?}"
 				removed=1
@@ -624,13 +678,12 @@ _secret_rm() {
 # anywhere). A decryption that fails would otherwise feed the encrypter an
 # empty stream, and its output would replace the secret with nothing.
 _secret_reencrypt() {
-	local name="$1" to="$2" file from dir tmp want got other=age
+	local name="$1" to="$2" file from dir tmp want got
 	local -a st=(0 0)
 	file="$(_secret_file "${name}")" || exit 1
 	from="${file##*.}"
 	_secret_need "${from}"
 	_secret_need "${to}"
-	[[ ${to} == age ]] && other=gpg
 	dir="$(_secret_dir)"
 	tmp="${dir}/.${name}.${to}.$$"
 	_secret_call dec "${from}" "${file}" | _secret_call enc "${to}" "${tmp}" ||
@@ -647,7 +700,7 @@ _secret_reencrypt() {
 	fi
 	chmod 600 "${tmp}"
 	mv -f "${tmp}" "${dir}/${name}.${to}"
-	[[ ${to} == "${from}" ]] || rm -f "${dir:?}/${name:?}.${other}"
+	[[ ${to} == "${from}" ]] || rm -f "${file:?}"
 }
 
 _secret_migrate() {
@@ -663,7 +716,7 @@ _secret_migrate() {
 			break
 			;;
 		--to)
-			[[ $# -ge 2 ]] || _secret_err "--to needs gpg or age"
+			[[ $# -ge 2 ]] || _secret_err "--to needs gpg, age or creds"
 			to="$2"
 			shift 2
 			;;
@@ -680,7 +733,7 @@ _secret_migrate() {
 		esac
 	done
 	[[ -n ${name} && -n ${to} ]] ||
-		_secret_err "usage: just-runit secret migrate NAME --to gpg|age"
+		_secret_err "usage: just-runit secret migrate NAME --to gpg|age|creds"
 	_secret_backend_ok "${to}"
 	file="$(_secret_file "${name}")" || exit 1
 	if [[ ${file##*.} == "${to}" ]]; then

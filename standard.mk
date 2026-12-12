@@ -2839,13 +2839,17 @@ standard-update: ## Re-fetch every vendored file from canonical
 	        mode=100644; [ "$$want" = x ] && mode=100755; \
 	        oid=$$(git ls-files -s -- "$$f" | cut -d' ' -f2); \
 	        path=$$(git ls-files --full-name -- "$$f"); \
-	        sw=$$(git ls-files -t -- "$$f" | cut -c1); \
+	        flag=$$(git ls-files -v -- "$$f" | cut -c1); \
 	        git update-index --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
-	        : "--cacheinfo rewrites the whole entry and drops skip-worktree,"; \
-	        : "which --chmod kept (#299): put it back."; \
-	        if [ "$$sw" = S ]; then \
-	            git update-index --skip-worktree -- "$$f" || exit 1; \
-	        fi; \
+	        : "--cacheinfo rewrites the whole entry and drops its flags: ls-files"; \
+	        : "-v shows S skip-worktree, h assume-unchanged, s both (#299)."; \
+	        : "Put back what was there."; \
+	        case "$$flag" in S|s) \
+	            git update-index --skip-worktree -- "$$f" || exit 1 ;; \
+	        esac; \
+	        case "$$flag" in h|s) \
+	            git update-index --assume-unchanged -- "$$f" || exit 1 ;; \
+	        esac; \
 	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
 	    fi; \
 	done; \

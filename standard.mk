@@ -2845,6 +2845,12 @@ standard-update: ## Re-fetch every vendored file from canonical
 	    printf '%s|%s|%s|%s|%s|%s|%s\n' "$$f" "$$new" "$$want" "$$have" \
 	        "$$oid" "$$path" "$$flag" >> "$$stage/plan"; \
 	done; \
+	: "The index is all-or-nothing: every update-index below edits a COPY,"; \
+	: "moved over the real one only after the last succeeds. File writes stay"; \
+	: "in place (a replaced file under an unchanged index is ordinary drift)."; \
+	idx=$$(git rev-parse --git-path index 2>/dev/null) || idx=; \
+	idx_dirty=; \
+	if [ -n "$$idx" ] && [ -f "$$idx" ]; then cp "$$idx" "$$stage/index"; fi; \
 	while IFS='|' read -r f new want have oid path flag; do \
 	    if ! cmp -s "$$new" "$$f" 2>/dev/null; then \
 	        mkdir -p "$$(dirname "$$f")"; \
@@ -2859,19 +2865,24 @@ standard-update: ## Re-fetch every vendored file from canonical
 	    : "leaving a partial index beside every other updated file (#295)."; \
 	    if [ "$$have" != '?' ] && [ "$$want" != "$$have" ]; then \
 	        mode=100644; [ "$$want" = x ] && mode=100755; \
-	        git update-index --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
+	        idx_dirty=1; \
+	        GIT_INDEX_FILE="$$stage/index" git update-index \
+	            --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
 	        : "--cacheinfo rewrites the whole entry and drops its flags: ls-files"; \
 	        : "-v shows S skip-worktree, h assume-unchanged, s both (#299)."; \
 	        : "Put back what was there."; \
 	        case "$$flag" in S|s) \
-	            git update-index --skip-worktree -- "$$f" || exit 1 ;; \
+	            GIT_INDEX_FILE="$$stage/index" git update-index \
+	                --skip-worktree -- "$$f" || exit 1 ;; \
 	        esac; \
 	        case "$$flag" in h|s) \
-	            git update-index --assume-unchanged -- "$$f" || exit 1 ;; \
+	            GIT_INDEX_FILE="$$stage/index" git update-index \
+	                --assume-unchanged -- "$$f" || exit 1 ;; \
 	        esac; \
 	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
 	    fi; \
 	done < "$$stage/plan"; \
+	if [ -n "$$idx_dirty" ]; then mv "$$stage/index" "$$idx"; fi; \
 	rm -rf "$$stage"; trap - EXIT; \
 	if [ "$$std_changed" = 1 ]; then \
 	    echo "standard-update: $(STANDARD_FILE) changed — re-running with it"; \

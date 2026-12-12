@@ -112,6 +112,7 @@ class AdopterModes(unittest.TestCase):
         target: str,
         shim: pathlib.Path | None = None,
         where: pathlib.Path | None = None,
+        flags: tuple[str, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
         if shim is not None:
@@ -119,7 +120,7 @@ class AdopterModes(unittest.TestCase):
         try:
             return subprocess.run(
                 ["make", "-s", "--no-print-directory", "-C",
-                 str(where or self.app), target],
+                 str(where or self.app), target, *flags],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -790,6 +791,35 @@ class AdopterModes(unittest.TestCase):
         lock = self.app / ".git" / "index.lock"
         self.assertFalse(lock.exists(), "the second signal left index.lock")
         self.assertEqual(os.listdir(scratch), [], "and the stage")
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX shell shims")
+    def test_a_failure_after_the_rename_cannot_remove_anothers_lock(
+        self,
+    ) -> None:
+        # After the final rename the update is committed and ownership has
+        # ended. Another git may take index.lock at once; a step that then
+        # fails under `-e` (here `cat`) exits the shell, and an EXIT trap
+        # still armed would remove THEIR lock. The mv shim plays that git.
+        self.need_an_index_edit()
+        lock = self.app / ".git" / "index.lock"
+        real = pathlib.PurePath(shutil.which("mv") or "mv").as_posix()
+        mv = self.shim_dir(
+            "mv",
+            f'case "$1" in *.lock) "{real}" "$@" || exit 1; '
+            f'echo foreign > "{lock.as_posix()}"; exit 0 ;; esac',
+            True,
+        )
+        cat = self.shim_dir("cat", "exit 1", False)
+        shim = self.tmp / "shim-both"
+        shim.mkdir()
+        for d in (mv, cat):
+            for f in d.iterdir():
+                shutil.copy(f, shim / f.name)
+        r = self.make("standard-update", shim, flags=(".SHELLFLAGS=-ec",))
+        out = r.stdout + r.stderr
+        self.assertTrue(lock.exists(), "the cleanup removed a foreign lock")
+        self.assertEqual(lock.read_text().strip(), "foreign", out)
+        self.assertEqual(self.modes()["tool.sh"], "100755", out)
 
     def mutate_between_the_phases(self, commands: str) -> str:
         """Run standard-update, changing the index after phase 1.

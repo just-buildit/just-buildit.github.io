@@ -201,10 +201,14 @@ jobs:
           # so `$GROUPS` would expand to a gid and install no group at all.
           IMAGE_GROUPS: ${{ matrix.groups }}
           KEY: ${{ matrix.key }}
+          BASE: ${{ matrix.base }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          . ./inputs.env
+          # Exported, so `snapshot` reads the inputs it is asked about: the
+          # base's own override if the pin has one, else the global snapshot.
+          set -a; . ./inputs.env; set +a
+          snap=$(python3 scripts/ci-image.py snapshot "$BASE")
           # The pinned base, fetched from the registry that answers a
           # manifest probe under retry (CI_IMAGE_BASE_REGISTRY, else its
           # mirror): this build pulls inside BuildKit's own container, where
@@ -217,7 +221,7 @@ jobs:
           docker buildx build --load --provenance=false --sbom=false \
             -f docker/ci.Dockerfile \
             --build-arg BASE="$base_ref" \
-            --build-arg APT_SNAPSHOT="$CI_APT_SNAPSHOT" \
+            --build-arg APT_SNAPSHOT="$snap" \
             --build-arg JB_VERSION="$CI_JB_VERSION" \
             --build-arg JB_SHA256="$CI_JB_SHA256" \
             --build-arg CI_IMAGE_GROUPS="$IMAGE_GROUPS" \

@@ -8,7 +8,12 @@ is pinned in the same file, so a rebuild reproduces it and the toolchain a PR
 is tested with changes only when a commit says so:
 
 ``CI_APT_SNAPSHOT``
-    a snapshot.ubuntu.com timestamp; every apt source is rewritten to it.
+    a snapshot.ubuntu.com timestamp; every apt source is rewritten to it. It is
+    the default for every base. ``CI_APT_SNAPSHOT_<key>`` overrides it for one
+    base, and exists in the pin only when that base's snapshot differs from
+    the global one. Nobody writes it by hand: a base with no pinned digest is a
+    first build, and it picks its own fresh snapshot, so existing bases keep
+    the pinned global one byte-for-byte (``snapshot_plan``, ``snapshot_for``).
 ``CI_BASE_<key>``
     each base image, by digest (``<key>`` is the version's digits:
     ``ubuntu:24.04`` -> ``2404``).
@@ -598,18 +603,90 @@ def _latest_jb() -> "tuple[str, str]":
         return tag, hashlib.sha256(resp.read()).hexdigest()
 
 
+def snapshot_plan(
+    pin: "dict[str, str]", refresh: bool, now: str
+) -> "dict[str, str]":
+    """The apt snapshots the build inputs carry: the global one, and an
+    override only where a base's snapshot differs from it.
+
+    - A refresh moves the global key to ``now`` and drops every override, so
+      every base converges on one new date. A refresh that breaks any base
+      fails the whole refresh, because the pin is written from one run.
+    - A base with a pinned digest keeps its pinned snapshot: the pinned
+      override if it has one, else the pinned global one.
+    - A base with no pinned digest is a first build. With no pinned global
+      either, every base shares ``now`` and no override is needed; otherwise
+      the base picks ``now`` for itself, as an override, and the others keep
+      the pinned global one.
+
+    >>> pin = {"CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...        "CI_BASE_2404": "ubuntu:24.04@sha256:" + "a" * 64}
+    >>> import os
+    >>> os.environ["CI_IMAGE_BASES"] = "ubuntu:24.04 ubuntu:26.10"
+    >>> plan = snapshot_plan(pin, False, "20261212T000000Z")
+    >>> plan["CI_APT_SNAPSHOT"], plan["CI_APT_SNAPSHOT_2610"]
+    ('20261019T100052Z', '20261212T000000Z')
+    >>> snapshot_plan(pin, True, "20261212T000000Z")
+    {'CI_APT_SNAPSHOT': '20261212T000000Z'}
+    """
+    pinned_global = pin.get("CI_APT_SNAPSHOT", "")
+    fresh_global = refresh or not pinned_global
+    glob = now if fresh_global else pinned_global
+    out: "dict[str, str]" = {"CI_APT_SNAPSHOT": glob}
+    if refresh:
+        return out
+    for base in bases():
+        k = key(base)
+        pinned = pin.get(f"CI_BASE_{k}", "").startswith(
+            base.split("@")[0] + "@"
+        )
+        if pinned:
+            ov = pin.get(f"CI_APT_SNAPSHOT_{k}", "")
+            if ov and ov != glob:
+                out[f"CI_APT_SNAPSHOT_{k}"] = ov
+        elif not fresh_global and now != glob:
+            out[f"CI_APT_SNAPSHOT_{k}"] = now
+    return out
+
+
+def snapshot_for(base: str, env: "dict[str, str]") -> str:
+    """The apt snapshot ``base``'s image is built from: its override if the
+    environment carries one, else the global ``CI_APT_SNAPSHOT``.
+
+    The one reader of these keys. The local build and the workflow's build
+    step both read the inputs through it, so a base's build cannot disagree
+    with the pin about which snapshot it is.
+
+    >>> snapshot_for("ubuntu:26.10", {"CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...     "CI_APT_SNAPSHOT_2610": "20261212T000000Z"})
+    '20261212T000000Z'
+    >>> snapshot_for("ubuntu:24.04", {"CI_APT_SNAPSHOT": "20261019T100052Z",
+    ...     "CI_APT_SNAPSHOT_2610": "20261212T000000Z"})
+    '20261019T100052Z'
+    """
+    ov = env.get(f"CI_APT_SNAPSHOT_{key(base)}", "")
+    if ov:
+        return ov
+    if "CI_APT_SNAPSHOT" not in env:
+        sys.exit(
+            "ci-image: CI_APT_SNAPSHOT is not in the environment (source the "
+            "inputs)"
+        )
+    return env["CI_APT_SNAPSHOT"]
+
+
 def inputs(refresh: bool) -> "dict[str, str]":
     """The build inputs: the pinned ones, or today's on a refresh.
 
     A pin missing any input (a first build) picks it fresh, the same as a
-    refresh; nothing ever falls back to a default.
+    refresh; nothing ever falls back to a default. The apt snapshot is the
+    one exception to "missing means all fresh": a new base picks its own
+    snapshot (``snapshot_plan``), so adding a base never moves the others.
     """
     pin = read_pin()
     out: "dict[str, str]" = {}
-    snap = pin.get("CI_APT_SNAPSHOT", "")
-    if refresh or not snap:
-        snap = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out["CI_APT_SNAPSHOT"] = snap
+    now = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out.update(snapshot_plan(pin, refresh, now))
     for base in bases():
         k = f"CI_BASE_{key(base)}"
         ref = pin.get(k, "")
@@ -655,6 +732,41 @@ def _pin_keys() -> "list[str]":
     return keys
 
 
+def _overrides(values: "dict[str, str]") -> "dict[str, str]":
+    """The ``CI_APT_SNAPSHOT_<key>`` lines in ``values``, checked.
+
+    Refused, not dropped: a stray key (no listed base has that key), a
+    malformed timestamp, or an override equal to the global snapshot (which
+    would say a base differs from the global when it does not). An override
+    is written only where one is meant, so ``values`` holds only the ones
+    ``snapshot_plan`` decided.
+    """
+    listed = {key(b) for b in bases()}
+    glob = values.get("CI_APT_SNAPSHOT", "")
+    found: "dict[str, str]" = {}
+    for name, value in values.items():
+        if not name.startswith("CI_APT_SNAPSHOT_"):
+            continue
+        k = name[len("CI_APT_SNAPSHOT_"):]
+        if k not in listed:
+            sys.exit(
+                f"ci-image: refusing to write {name}: no listed base has key "
+                f"{k}"
+            )
+        if re.fullmatch(_SNAPSHOT, value) is None:
+            sys.exit(
+                f"ci-image: refusing to write {name}={value!r}: not a "
+                "snapshot timestamp"
+            )
+        if value == glob:
+            sys.exit(
+                f"ci-image: refusing to write {name}: it equals "
+                "CI_APT_SNAPSHOT, so it is not an override"
+            )
+        found[k] = value
+    return found
+
+
 def _shape(name: str, value: str) -> bool:
     """Is ``value`` well formed for ``name``?"""
     if name == "CI_APT_SNAPSHOT":
@@ -678,8 +790,16 @@ def write_pin(values: "dict[str, str]", out: Path) -> None:
     bad = [k for k in _pin_keys() if not _shape(k, values.get(k, ""))]
     if bad:
         sys.exit(f"ci-image: refusing to write a pin with bad {bad}")
-    body = "".join(f"{k}={values[k]}\n" for k in _pin_keys())
-    out.write_text(HEADER + body, encoding="utf-8")
+    found = _overrides(values)
+    # An override sits at the head of its base's block, so an added base's
+    # lines are appended and every existing line keeps its bytes.
+    above = {f"CI_BASE_{key(b)}": key(b) for b in bases()}
+    lines: "list[str]" = []
+    for k in _pin_keys():
+        if k in above and above[k] in found:
+            lines.append(f"CI_APT_SNAPSHOT_{above[k]}={found[above[k]]}\n")
+        lines.append(f"{k}={values[k]}\n")
+    out.write_text(HEADER + "".join(lines), encoding="utf-8")
 
 
 def changed(new: Path) -> bool:
@@ -779,6 +899,8 @@ def main(argv: "list[str]") -> int:
     p.add_argument("--refresh", action="store_true")
     p = sub.add_parser("key")
     p.add_argument("base")
+    p = sub.add_parser("snapshot")
+    p.add_argument("base")
     p = sub.add_parser("source")
     p.add_argument("ref")
     p = sub.add_parser("join-fingerprint")
@@ -801,6 +923,8 @@ def main(argv: "list[str]") -> int:
     elif a.cmd == "inputs":
         for k, v in inputs(a.refresh).items():
             print(f"{k}={v}")
+    elif a.cmd == "snapshot":
+        print(snapshot_for(a.base, dict(os.environ)))
     elif a.cmd == "key":
         print(key(a.base))
     elif a.cmd == "source":

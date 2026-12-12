@@ -1527,10 +1527,37 @@ jobs:
           clang-cl /nologo t.c /Fe:t_clang.exe
           if ($LASTEXITCODE -ne 0 -or (./t_clang.exe) -ne 'ok') { exit 1 }
 
+  # The oldest git standard.mk is tested on. _std_have reads an
+  # intent-to-add entry from `git ls-files --debug` (0x20000000 in `flags:`),
+  # a debug format and not a stable interface, so this leg and the recent git
+  # of every other job are what pin it. Ubuntu 20.04 ships git 2.25.1.
+  # Installed first and checked out second, so checkout has git to use.
+  std-modes-old-git:
+    name: test_std_modes (git 2.25)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: public.ecr.aws/docker/library/ubuntu:20.04
+    steps:
+      - name: Install git, make, curl and python3
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq git make curl python3
+          git --version
+          # A leg that drifted to a newer git would pass and prove nothing.
+          case "$(git --version)" in
+            "git version 2.25."*) ;;
+            *) echo "::error::expected git 2.25, got $(git --version)"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7.0.1
+      - name: test_std_modes on the old git
+        run: python3 tests/test_std_modes.py
+
   ci-passed:
     name: CI passed
     needs:
       - standard-mk
+      - std-modes-old-git
       - serving
       - scripts
       - mypy

@@ -253,7 +253,7 @@ class TestThePackagerFamily(_Tree):
 
     def source_hash(self, base: str = "ubuntu:24.04") -> str:
         """The CI base's hash with the packager on: its groups are claimed,
-        so the packager tables this class writes are not orphans."""
+        so the packager tables this class writes are claimed."""
         r = self.run_on("source-hash", base)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
@@ -543,14 +543,57 @@ class TestPerBaseSourceHash(_Tree):
         self.assertEqual(self.source_hash("ubuntu:22.04"), h22,
                          "a group the base does not install moved its hash")
 
-    def test_a_table_no_base_installs_is_refused_not_unhashed(self):
-        """Fail closed: a group nothing installs is refused, never hashed by
-        nobody. Sabotage: skip _refuse_orphans and this goes red."""
-        self._boot()
-        r = self.run_script("source-hash", "ubuntu:24.04")
-        self.assertNotEqual(r.returncode, 0, "an orphan table was hashed")
-        self.assertIn("bench", r.stderr)
-        self.assertNotEqual(self.run_script("check").returncode, 0)
+    #: doppler's real shape: [tools.*] tables no image installs, the [project]
+    #: table no layer reads, and the groups the images do. Keep this shape:
+    #: it is the fixture that showed the orphan rule refusing doppler.
+    DOPPLER = (
+        "# the release preamble, above the first table\n"
+        "retries = 3\n\n"
+        '[project]\nname = "doppler"\nversion = "0.89.0"\n\n'
+        '[tools.install-deps]\nsource = "just-bashit:install-deps"\n'
+        "groups = ['runtime', 'dev']\n\n"
+        '[tools.installer]\nsource = "just-bashit:installer"\n'
+        'config = "tools.toml"\n\n'
+        "[dev.apt]\npackages = ['jq']\n"
+    )
+
+    def _doppler(self, text: str = None) -> None:
+        (self.root / "bootstrap.toml").write_text(text or self.DOPPLER)
+
+    def test_an_unclaimed_tools_table_moves_every_base(self):
+        """doppler's [tools.*] is no image's group, yet the old single hash
+        covered it, so it still owes every base a repin. Sabotage: drop the
+        unclaimed arm of ``_base_bytes`` and this goes red for 22.04."""
+        self._doppler()
+        h = {b: self.source_hash(b) for b in ("ubuntu:24.04", "ubuntu:22.04")}
+        self._doppler(self.DOPPLER.replace("tools.toml", "lint.toml"))
+        for b, before in h.items():
+            with self.subTest(base=b):
+                self.assertNotEqual(self.source_hash(b), before)
+
+    def test_a_table_one_base_claims_moves_only_that_base(self):
+        """bench is claimed by 24.04 alone, so its edit moves 24.04 and leaves
+        22.04 byte-for-byte. Sabotage: keep every non-[project] table in every
+        base and 22.04 moves, so this goes red."""
+        self.env_extra = {"CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
+        bench = "\n[bench.apt]\npackages = ['gcc-16']\n"
+        self._doppler(self.DOPPLER + bench)
+        h24, h22 = self.source_hash("ubuntu:24.04"), self.source_hash("ubuntu:22.04")
+        self._doppler(self.DOPPLER + bench.replace("gcc-16", "gcc-17"))
+        self.assertNotEqual(self.source_hash("ubuntu:24.04"), h24)
+        self.assertEqual(self.source_hash("ubuntu:22.04"), h22,
+                         "a group only 24.04 claims moved 22.04's hash")
+
+    def test_the_preamble_moves_every_base(self):
+        """Top-level keys above the first table are no table, so they are no
+        group's; they still move every hash. Sabotage: start=False in
+        ``_base_bytes`` drops them, and both bases stop moving."""
+        self._doppler()
+        h = {b: self.source_hash(b) for b in ("ubuntu:24.04", "ubuntu:22.04")}
+        self._doppler(self.DOPPLER.replace("retries = 3", "retries = 4"))
+        for b, before in h.items():
+            with self.subTest(base=b):
+                self.assertNotEqual(self.source_hash(b), before)
 
     def test_migrate_moves_the_pin_with_no_rebuild(self):
         """The old global hash matches this tree, so the per-base values are

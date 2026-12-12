@@ -247,6 +247,31 @@ class AdopterModes(unittest.TestCase):
         ).stdout
         self.assertTrue(tags.startswith("S "), f"skip-worktree lost: {tags}")
 
+    def test_update_keeps_assume_unchanged(self) -> None:
+        # Measured on git 2.53: --cacheinfo drops assume-unchanged (ls-files
+        # -v h -> H), and so does the old --chmod, so this is no regression;
+        # the flag is put back anyway. Both flags together (s) too.
+        for flags in (["--assume-unchanged"], ["--skip-worktree",
+                                               "--assume-unchanged"]):
+            with self.subTest(flags=flags):
+                self.git("update-index", "--no-skip-worktree",
+                         "--no-assume-unchanged", "tool.sh")
+                self.git("update-index", "--chmod=-x", "tool.sh")
+                # One flag per call: in a single call only the last counts.
+                for flag in flags:
+                    self.git("update-index", flag, "tool.sh")
+                r = self.make("standard-update")
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, out)
+                self.assertEqual(self.modes()["tool.sh"], "100755", out)
+                tag = subprocess.run(
+                    ["git", "-C", str(self.app), "ls-files", "-v", "tool.sh"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout[0]
+                self.assertEqual(tag, "h" if len(flags) == 1 else "s", out)
+
     def test_a_broken_git_fails_instead_of_skipping(self) -> None:
         # #302: only exit 1 from `git ls-files --error-unmatch` means
         # untracked. Exit 128 (no repository here; a safe.directory refusal

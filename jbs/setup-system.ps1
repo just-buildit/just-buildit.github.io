@@ -618,6 +618,10 @@ function Add-JbWingetLinkDir {
 function Invoke-ToolsStep {
     Write-Head 'tools - dev bootstrap'
     $winget = Get-JbWinget
+    if (-not $winget -and -not $DryRun -and -not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        Write-Info 'winget is missing: installing App Installer'
+        $winget = Install-JbWinget
+    }
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         Write-Info "uv already installed ($((& uv --version) -join ' '))"
     } elseif (-not $winget) {

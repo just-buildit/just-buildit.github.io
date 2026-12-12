@@ -124,6 +124,37 @@ function Find-JbWinget {
     if ($w) { $w.Source }
 }
 
+function Install-JbWingetFromStore {
+    <#
+    .SYNOPSIS
+        Put winget on this machine: register or download App Installer.
+    .DESCRIPTION
+        winget ships inside App Installer (Microsoft.DesktopAppInstaller).
+        Two documented routes, cheapest first: register the copy Windows
+        already carries for the user (a fresh profile or image often has the
+        package but not its registration), else download the bundle from
+        Microsoft's stable link and add it. Throws when neither works: Windows
+        Server and LTSC have no Store and need the manual route.
+    #>
+    $ErrorActionPreference = 'Stop'
+    $family = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage $family
+        return
+    } catch {
+        Write-Verbose "register by family name failed: $($_.Exception.Message)"
+    }
+    $bundle = Join-Path ([IO.Path]::GetTempPath()) "$family.msixbundle"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = `
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $bundle -UseBasicParsing
+        Add-AppxPackage -Path $bundle
+    } finally {
+        Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-JbWingetPackage {
     <#
     .SYNOPSIS
@@ -517,6 +548,20 @@ function Install-JustBashit {
 
     Write-JbBanner
     $winget = Find-JbWinget
+    # No winget: put App Installer there, unless JB_WINGET is set (a test
+    # steering, or "no winget" on purpose). Failure is not fatal; the pwsh
+    # warning below names the manual command.
+    if (-not $winget -and -not (Test-Path Env:JB_WINGET)) {
+        Write-Information '  ->  winget is missing; installing App Installer'
+        try { Install-JbWingetFromStore } catch {
+            Write-Warning "could not install winget (App Installer): $($_.Exception.Message)"
+        }
+        $winget = Find-JbWinget
+        if (-not $winget -and $env:LOCALAPPDATA) {
+            $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+            if (Test-Path -LiteralPath $alias -PathType Leaf) { $winget = $alias }
+        }
+    }
 
     # -- PowerShell 7 ---------------------------------------------------------
     # The scripts jbx runs need it. Not fatal when it cannot be had here: jbx

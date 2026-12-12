@@ -46,6 +46,18 @@ GOOD = {
 }
 
 
+@contextlib.contextmanager
+def _in_dir(path):
+    """Run the body in ``path``. ``contextlib.chdir`` is 3.11+, and this
+    suite runs on 3.9 too."""
+    prev = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(prev)
+
+
 class _Tree(unittest.TestCase):
     """A temporary adopter: the image sources, and the script run in it."""
 
@@ -959,7 +971,7 @@ class TestWhatOwes(_Tree):
         mod = self._ci_image()
         env = {"CI_IMAGE_BASES": bases, "CI_IMAGE_GROUPS": "dev",
                "CI_IMAGE_BASE_GROUPS": "ubuntu:24.04=dev,bench"}
-        with mock.patch.dict(os.environ, env), contextlib.chdir(self.root):
+        with mock.patch.dict(os.environ, env), _in_dir(self.root):
             return mod.owing(pin, refresh)
 
     def _pinned(self, bases="ubuntu:24.04 ubuntu:22.04"):
@@ -1181,7 +1193,7 @@ class TestWhatOwes(_Tree):
     def _legacy(self) -> str:
         """The legacy global hash of the tree as it now stands."""
         mod = self._ci_image()
-        with contextlib.chdir(self.root):
+        with _in_dir(self.root):
             return mod._legacy_source_hash()
 
     def _legacy_pin(self, legacy_hash: str) -> "dict[str, str]":

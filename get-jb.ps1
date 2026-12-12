@@ -262,7 +262,7 @@ function Get-JbProfileBlock {
         The lines between the markers: jbx and just-runit as functions that
         call just-runit.ps1.
     .DESCRIPTION
-        One line each, `global:` so the same text defines them in this
+        One line each, forwarding pipeline input when there is any, `global:` so the same text defines them in this
         session (from inside a function) and in a profile. The function
         takes no param block on purpose: `$args` then carries every
         argument exactly as typed, so `jbx setup-system -DryRun` reaches
@@ -284,7 +284,10 @@ function Get-JbProfileBlock {
         '# re-run it to refresh this block, or delete the block to remove jbx.'
     )
     foreach ($name in 'jbx', 'just-runit') {
-        $lines += "function global:$name { & '$r' @args }"
+        # Pipeline input reaches the runner only when there is some: a bare
+        # `$input | & ...` would also close the script's stdin, and a script
+        # that prompts (jbx secret set) would read an empty one.
+        $lines += "function global:$name { if (`$MyInvocation.ExpectingInput) { `$input | & '$r' @args } else { & '$r' @args } }"
     }
     , $lines
 }

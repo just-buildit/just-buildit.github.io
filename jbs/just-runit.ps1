@@ -337,15 +337,28 @@ function Invoke-JbRunit {
         [Environment]::SetEnvironmentVariable($k, $set[$k])
     }
     $eap = $ErrorActionPreference
+    $enc = $OutputEncoding
+    # Collected here, in the function's own scope, so it is read once.
+    $piped = if ($MyInvocation.ExpectingInput) { @($input) } else { $null }
     try {
         # Windows PowerShell 5.1 turns anything a native program writes to
         # stderr into a terminating NativeCommandError when the preference
         # is Stop -- so a script that merely warned would kill the run.
         $ErrorActionPreference = "Continue"
-        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $scriptPath @argv
+        # Pipeline input (`"v" | jbx secret set NAME`) goes to the script's
+        # stdin; with none, the script keeps the console's.
+        # UTF-8, without a byte-order mark, for the pipe: $OutputEncoding is
+        # US-ASCII in Windows PowerShell 5.1, which turns every non-ASCII
+        # character of a piped value into `?` without a word.
+        if ($piped) {
+            $OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $piped | & $pwsh -NoProfile -ExecutionPolicy Bypass -File $scriptPath @argv
+        }
+        else { & $pwsh -NoProfile -ExecutionPolicy Bypass -File $scriptPath @argv }
         $rc = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $eap
+        $OutputEncoding = $enc
         # A variable that was absent is REMOVED, not set to $null: pwsh 7
         # keeps a variable set that way, empty, and the next call would see
         # it.
@@ -374,7 +387,8 @@ function Invoke-JbRunit {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 try {
-    Invoke-JbRunit -Arguments @($args)
+    if ($MyInvocation.ExpectingInput) { $input | Invoke-JbRunit -Arguments @($args) }
+    else { Invoke-JbRunit -Arguments @($args) }
 } catch {
     # One error, status 1. Re-thrown (not printed here) so a caller can
     # catch it and the message reaches the error stream a user redirects.

@@ -35,7 +35,8 @@ and what was built from them:
     Dockerfile, the optional ``docker/ci-extra.sh``, and from
     ``bootstrap.toml`` only the tables of the groups that base installs
     (``groups_for``). ``check`` refuses a tree whose sources moved without a
-    repin. A table no base installs is refused outright, so none goes unhashed.
+    repin. A table no base or packager claims is hashed into every base, as
+    the old single hash did, so no table goes unhashed.
     A base's groups are one declaration, ``CI_IMAGE_BASE_GROUPS``, which the
     build and the hash both read. ``bootstrap.toml``'s
     ``[project]`` table is left out: no layer reads it, and it holds the
@@ -260,9 +261,12 @@ def _group_bytes(path: Path, groups: "list[str]") -> bytes:
         return b"<absent>"
 
     def ours(name: str) -> bool:
-        return name.split(".", 1)[0].strip().strip("\"'") in groups
+        return _group_of(name) in groups
 
-    return _tables_kept(path, ours, False)
+    # The preamble is kept: top-level keys above the first table are no
+    # group's, so keeping them is the only way an edit to them can move a
+    # hash (start=False silently hashed them by nobody).
+    return _tables_kept(path, ours, True)
 
 
 def groups_for(base: str) -> "list[str]":
@@ -301,68 +305,67 @@ def groups_for(base: str) -> "list[str]":
     return groups
 
 
-def orphans(tables: "list[str]", claimed: "set[str]") -> "list[str]":
-    """The groups named by a table no base claims, sorted and unique.
+def _group_of(name: str) -> str:
+    """The group a table header belongs to: its first name segment.
 
-    ``tables`` are the headers ``bootstrap.toml`` holds, as ``_tables_kept``
-    reads them; ``[project]`` (nested or not) is no group and is exempt, since
-    no layer reads it.
-
-    >>> orphans(["dev.apt", "dev.brew", "bench.apt", "project.x"], {"dev"})
-    ['bench']
+    ``[dev.apt]`` and ``[dev]`` are both the group ``dev``; quotes around the
+    segment are stripped, so ``["dev"]`` is also ``dev``. The one place a
+    header becomes a group name, shared by the group reader and the claim.
     """
-    names = {
-        t.split(".", 1)[0].strip().strip("\"'")
-        for t in tables
-        if not _unread_by_the_image(t)
-    }
-    return sorted(names - claimed)
+    return name.split(".", 1)[0].strip().strip("\"'")
 
 
-def _refuse_orphans() -> None:
-    """Exit unless every non-[project] table in bootstrap.toml is claimed.
+def claimed_groups() -> "set[str]":
+    """Every group some base's image installs, or the packager does.
 
-    The one place a table is read for claims, through ``_tables_kept``'s own
-    header reading, so no second parser can disagree about what a header is.
-    A claim is any group a base installs, or a packager group when the
-    packager is on. This is the fail-closed half of the per-base hash: a table
-    no base hashes would be a change no pin could notice.
+    A bootstrap table whose group is in this set belongs to the image(s) that
+    claim it and to no other. A table in no claim is one nothing installs; it
+    is hashed into every base (``_base_bytes``), so no table is ever read by
+    nobody.
     """
-    if not BOOTSTRAP.exists():
-        return
-    tables: "list[str]" = []
-
-    def record(name: str) -> bool:
-        tables.append(name)
-        return False
-
-    _tables_kept(BOOTSTRAP, record, False)
     claimed = {g for b in bases() for g in groups_for(b)}
     if packager_on():
         claimed |= set(os.environ.get("PACKAGER_GROUPS", "").split())
-    lost = orphans(tables, claimed)
-    if lost:
-        sys.exit(
-            f"ci-image: {BOOTSTRAP} has group(s) {', '.join(lost)} that no "
-            "base installs, so no image's hash would cover them. Name them "
-            "in CI_IMAGE_BASE_GROUPS or CI_IMAGE_GROUPS, or move the tables "
-            "under [project] if no layer reads them."
-        )
+    return claimed
+
+
+def _base_bytes(groups: "list[str]") -> bytes:
+    """``bootstrap.toml`` as one base's image reads it, for its source hash.
+
+    Three kinds of bytes, each with a reason:
+
+    - the tables of the base's own ``groups`` (what it installs);
+    - every table no image or packager claims (``claimed_groups``): nothing
+      installs it, but the old single hash covered it, and the doppler-shaped
+      ``[tools.*]`` tables are exactly this kind, so they still move every pin;
+    - the preamble above the first table, which is no table at all and so is
+      kept by ``start=True`` rather than by any group.
+
+    A table claimed by ANOTHER base is left out, which is the point of the
+    per-base hash: adding a bench-only group moves only the bench base.
+    """
+    claimed = claimed_groups()
+
+    def keep(name: str) -> bool:
+        if _unread_by_the_image(name):
+            return False
+        g = _group_of(name)
+        return g in groups or g not in claimed
+
+    return _tables_kept(BOOTSTRAP, keep, True)
 
 
 def source_hash(base: str) -> str:
     """Hash what ``base``'s image is built from: its Dockerfile, the extra,
-    and from ``bootstrap.toml`` only the tables of the groups it installs.
+    and the ``bootstrap.toml`` bytes ``_base_bytes`` selects for it.
 
     The group NAMES are hashed too, so changing which groups a base installs
-    moves its hash. A table of a group another base installs is none of this
-    base's business: adding a bench-only group moves the bench base's hash and
-    leaves every other base's pin byte-for-byte (#3712, canonical per-base
-    hash). Fail closed: a table no base claims is refused by
-    ``_refuse_orphans`` before anything is hashed, so no table can be read by
+    moves its hash. A table claimed by another base is none of this base's
+    business: adding a bench-only group moves the bench base's hash and leaves
+    every other base's pin byte-for-byte (#3712). A table no base claims is
+    hashed into every base, as the old single hash did, so no table is read by
     nobody.
     """
-    _refuse_orphans()
     groups = groups_for(base)
     h = hashlib.sha256()
     h.update(("groups " + " ".join(sorted(groups))).encode() + b"\0")
@@ -371,7 +374,7 @@ def source_hash(base: str) -> str:
         h.update(_image_bytes(path))
         h.update(b"\0")
     h.update(str(BOOTSTRAP).encode() + b"\0")
-    h.update(_group_bytes(BOOTSTRAP, groups))
+    h.update(_base_bytes(groups))
     h.update(b"\0")
     return h.hexdigest()
 
@@ -601,7 +604,6 @@ def inputs(refresh: bool) -> "dict[str, str]":
     A pin missing any input (a first build) picks it fresh, the same as a
     refresh; nothing ever falls back to a default.
     """
-    _refuse_orphans()
     pin = read_pin()
     out: "dict[str, str]" = {}
     snap = pin.get("CI_APT_SNAPSHOT", "")

@@ -14,9 +14,11 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 from unittest import mock
 import os
 import pathlib
+import shutil
 import re
 import subprocess
 import sys
@@ -738,8 +740,7 @@ class TestTheWorkflow(unittest.TestCase):
         Sabotage: the push test is dropped, and a push builds every base."""
         self.assertRegex(
             self.text,
-            r'(?s)all=\s+if \[ "\$\{\{ github\.event_name \}\}" != push \] \|\| '
-            r'\[ "\$REFRESH" = true \]; then\s+all=1',
+            r'(?s)all=\s+if \[ "\$REFRESH" = true \]; then all=1',
         )
         self.assertIn('make -s ci-image-owing CI_IMAGE_OWING_ALL="$all"', self.text)
         build = self.text[self.text.index("\n  build:"):]
@@ -822,12 +823,155 @@ class TestTheWorkflow(unittest.TestCase):
         self.assertIn('base_ref=$(make -s ci-image-base REF=', build)
         self.assertIn('--build-arg BASE="$base_ref"', build)
 
-    def test_a_refresh_reads_digests_through_the_registry(self):
-        for name in ("base_registry", "base_mirror"):
-            self.assertIn(f"sed -n 's/^{name}=//p'", self.text)
-        self.assertIn("export CI_IMAGE_BASE_REGISTRY CI_IMAGE_BASE_MIRROR",
-                      self.text)
+    def test_every_script_call_takes_make_s_environment(self):
+        """The workflow's steps that call the script eval `make -s
+        ci-image-env`, the one environment make's recipes use, so the two
+        cannot disagree about the packager or the base groups. Sabotage: the
+        eval is dropped from the pin step, and the count falls short."""
+        self.assertGreaterEqual(
+            self.text.count('eval "$(make -s ci-image-env)"'), 3)
 
+
+class TestTheRecipes(unittest.TestCase):
+    """The real make recipes, driven in a scratch consumer shaped like doppler:
+    the image and the packager on, and a `[packager.dnf]` table that the
+    packager claims. Each recipe reads the same environment, so the checks
+    pass on the migrated pin, and the packager block survives a migrate
+    byte for byte. Sabotage: drop a variable from `_std_ci_env` and the
+    packager's lines, or its check, go red here."""
+
+    DOCK = (
+        "[dev.apt]\npackages = ['jq']\n\n"
+        "[packager.dnf]\npackages = ['gcc']\n"
+    )
+    MAKEFILE = (
+        "HAS_CI_IMAGE := 1\n"
+        "HAS_PACKAGER_IMAGE := 1\n"
+        "CI_IMAGE_REPO := ghcr.io/example/ci\n"
+        "CI_IMAGE_BASES := ubuntu:22.04 ubuntu:24.04\n"
+        "CI_IMAGE_GROUPS := dev\n"
+        "PACKAGER_IMAGE_REPO := ghcr.io/example/pkg\n"
+        "PACKAGER_IMAGE_BASE_AMD64 := quay.io/pypa/manylinux_2_28_x86_64\n"
+        "PACKAGER_IMAGE_BASE_ARM64 := quay.io/pypa/manylinux_2_28_aarch64\n"
+        "PACKAGER_GROUPS := packager\n"
+        "TEST_CMD := true\n"
+        "TEST_FAST_CMD := true\n"
+        "CLEAN_CMD := true\n"
+        "include standard.mk\n"
+    )
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        (self.root / "scripts").mkdir()
+        (self.root / "docker").mkdir()
+        (self.root / ".github").mkdir()
+        shutil.copy(SCRIPT, self.root / "scripts" / "ci-image.py")
+        shutil.copy(ROOT / "standard.mk", self.root / "standard.mk")
+        (self.root / "Makefile").write_text(self.MAKEFILE)
+        (self.root / "docker" / "ci.Dockerfile").write_text("FROM x\n")
+        (self.root / "docker" / "packager.Dockerfile").write_text("FROM y\n")
+        (self.root / "bootstrap.toml").write_text(self.DOCK)
+        self.env = {**os.environ, "GITHUB_SHA": "abcdef1234567890"}
+        for k in ("CI_IMAGE_BASES", "CI_IMAGE_GROUPS", "CI_IMAGE_BASE_GROUPS",
+                  "PACKAGER_IMAGE_ENABLED", "PACKAGER_GROUPS"):
+            self.env.pop(k, None)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def make(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["make", "-s", *args], cwd=self.root,
+                              capture_output=True, text=True, env=self.env)
+
+    def workflow(self, cmd: str) -> subprocess.CompletedProcess:
+        """Run ``cmd`` the way the workflow's steps do: the environment
+        evaled from ``make -s ci-image-env``, then the command."""
+        return subprocess.run(
+            ["bash", "-c", 'set -e; eval "$(make -s ci-image-env)"; ' + cmd],
+            cwd=self.root, capture_output=True, text=True, env=self.env)
+
+    def _pin_values(self) -> "dict[str, str]":
+        """A legacy pin built from this tree, as a pre-per-base adopter has
+        it: the packager's hash is the one make computes, under its env."""
+        spec = importlib.util.spec_from_file_location("ci_recipes", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with contextlib.chdir(self.root):
+            legacy = mod._legacy_source_hash()
+        pk = self.workflow("python3 scripts/ci-image.py packager-source-hash")
+        self.assertEqual(pk.returncode, 0, pk.stderr)
+        values = {
+            "CI_APT_SNAPSHOT": "20261002T000000Z",
+            "CI_JB_VERSION": "v0.9.0",
+            "CI_JB_SHA256": "a" * 64,
+            "CI_IMAGE_SOURCE_HASH": legacy,
+            "CI_PACKAGER_BASE_AMD64": "quay.io/pypa/manylinux_2_28_x86_64@sha256:" + "1" * 64,
+            "CI_PACKAGER_BASE_ARM64": "quay.io/pypa/manylinux_2_28_aarch64@sha256:" + "2" * 64,
+            "CI_PACKAGER_IMAGE": "ghcr.io/example/pkg@sha256:" + "3" * 64,
+            "CI_PACKAGER_FINGERPRINT": "4" * 64,
+            "CI_PACKAGER_SOURCE_HASH": pk.stdout.strip(),
+        }
+        for d, k in (("c", "2204"), ("d", "2404")):
+            values[f"CI_BASE_{k}"] = (
+                f"ubuntu:{k[:2]}.{k[2:]}@sha256:" + d * 64)
+            values[f"CI_IMAGE_{k}"] = "ghcr.io/example/ci@sha256:" + d * 64
+            values[f"CI_IMAGE_FINGERPRINT_{k}"] = "b" * 64
+        return values
+
+    def _write_pin(self, values: "dict[str, str]") -> None:
+        (self.root / ".github" / "ci-images.env").write_text(
+            "".join(f"{k}={v}\n" for k, v in values.items()))
+
+    def test_migrate_keeps_the_packager_block_and_every_check_passes(self):
+        """The recipes, in order, on a legacy pin: check names the migrate
+        step; migrate writes the per-base hashes and keeps the five packager
+        lines byte-identical; then ci-image-check, packager-image-check and
+        ci-image-owing all agree that nothing owes."""
+        values = self._pin_values()
+        self._write_pin(values)
+        before = self.make("ci-image-check")
+        self.assertNotEqual(before.returncode, 0)
+        self.assertIn("ci-image-migrate", before.stdout)
+
+        migrate = self.make("ci-image-migrate")
+        self.assertEqual(migrate.returncode, 0, migrate.stderr)
+        pin = (self.root / ".github" / "ci-images.env").read_text()
+        for k in ("CI_PACKAGER_BASE_AMD64", "CI_PACKAGER_BASE_ARM64",
+                  "CI_PACKAGER_IMAGE", "CI_PACKAGER_FINGERPRINT",
+                  "CI_PACKAGER_SOURCE_HASH"):
+            self.assertIn(f"{k}={values[k]}\n", pin, k)
+        for k in ("2204", "2404"):
+            self.assertIn(f"CI_IMAGE_SOURCE_HASH_{k}=", pin)
+
+        check = self.make("ci-image-check")
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        packager = self.make("packager-image-check")
+        self.assertEqual(packager.returncode, 0,
+                         packager.stdout + packager.stderr)
+        owing = self.make("ci-image-owing")
+        self.assertEqual(owing.returncode, 0, owing.stderr)
+        self.assertEqual(owing.stdout.splitlines(),
+                         ["owing=", "packager_owes=0"])
+
+    def test_the_workflow_environment_gives_the_same_answers(self):
+        """The steps that eval `make -s ci-image-env` compute the same source
+        hashes make does: the check passes under the workflow's environment
+        too, and each base's hash equals the pin's. Sabotage: the workflow
+        environment drops the packager, and the packager's check goes red."""
+        self._write_pin(self._pin_values())
+        self.assertEqual(self.make("ci-image-migrate").returncode, 0)
+        r = self.workflow("python3 scripts/ci-image.py check")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pin = dict(
+            line.split("=", 1)
+            for line in (self.root / ".github" / "ci-images.env")
+            .read_text().splitlines()
+            if "=" in line
+        )
+        for base, k in (("ubuntu:22.04", "2204"), ("ubuntu:24.04", "2404")):
+            h = self.workflow(f"python3 scripts/ci-image.py source-hash {base}")
+            self.assertEqual(h.stdout.strip(), pin[f"CI_IMAGE_SOURCE_HASH_{k}"])
 
 class TestOptIn(unittest.TestCase):
     def test_the_files_are_vendored_only_under_has_ci_image(self):
@@ -1247,6 +1391,48 @@ class TestWhatOwes(_Tree):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("its sources moved without a repin", r.stdout)
         self.assertIn("pinned hash: " + "f" * 64, r.stdout)
+
+    def test_the_matrix_gives_each_owing_base_its_own_tag(self):
+        """The build matrix is the script's: one entry per owing base and arch,
+        tagged from that base's own snapshot. Sabotage: the tag reads the
+        global snapshot, and the 26.10 entries' tag goes wrong."""
+        self.env_extra = {
+            "CI_IMAGE_BASES": "ubuntu:24.04 ubuntu:26.10",
+            "CI_APT_SNAPSHOT": "20261002T000000Z",
+            "CI_APT_SNAPSHOT_2610": "20261212T120000Z",
+            "GITHUB_SHA": "abcdef1234567890",
+        }
+        r = self.run_script("matrix", "--owing", "ubuntu:26.10")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entries = json.loads(r.stdout)["include"]
+        self.assertEqual([(e["base"], e["arch"]) for e in entries],
+                         [("ubuntu:26.10", "amd64"),
+                          ("ubuntu:26.10", "arm64")])
+        self.assertEqual({e["tag"] for e in entries},
+                         {"20261212T120000Z-abcdef1"})
+
+    def test_the_matrix_refuses_an_unlisted_base(self):
+        """A base the pin does not list cannot be built, so the call fails and
+        the workflow's step with it. Sabotage: the check is dropped, and the
+        call prints entries for a base nobody listed."""
+        self.env_extra = {"GITHUB_SHA": "abcdef1234567890"}
+        r = self.run_script("matrix", "--owing", "ubuntu:9.99")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not a listed base", r.stderr)
+
+    def test_env_prints_exports_that_survive_an_eval(self):
+        """The workflow evals `env`, so a base list with spaces must come out
+        quoted. Sabotage: the value is printed unquoted, and the eval splits
+        it into words."""
+        self.env_extra = {"CI_IMAGE_BASES": "ubuntu:24.04 ubuntu:26.10"}
+        r = self.run_script("env")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("export CI_IMAGE_BASES='ubuntu:24.04 ubuntu:26.10'\n",
+                      r.stdout)
+        out = subprocess.run(
+            ["bash", "-c", 'eval "$1"; printf "%s" "$CI_IMAGE_BASES"', "_",
+             r.stdout], capture_output=True, text=True)
+        self.assertEqual(out.stdout, "ubuntu:24.04 ubuntu:26.10")
 
     def _boot_bench(self, gcc: str = "gcc-16") -> None:
         (self.root / "bootstrap.toml").write_text(

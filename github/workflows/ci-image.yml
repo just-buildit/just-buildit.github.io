@@ -46,6 +46,8 @@ on:
       - docker/packager.Dockerfile
       - docker/ci-extra.sh
       - bootstrap.toml
+      - Makefile
+      - .github/ci-images.env
       - .github/workflows/ci-image.yml
 
 permissions:
@@ -100,10 +102,10 @@ jobs:
           REFRESH: ${{ github.event_name == 'schedule' || inputs.refresh == true }}
         run: |
           set -euo pipefail
+          # Only a refresh (a schedule, or a dispatch that asks) builds every
+          # base; any other run builds what the committed pin says owes.
           all=
-          if [ "${{ github.event_name }}" != push ] || [ "$REFRESH" = true ]; then
-            all=1
-          fi
+          if [ "$REFRESH" = true ]; then all=1; fi
           make -s ci-image-owing CI_IMAGE_OWING_ALL="$all" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
@@ -116,45 +118,18 @@ jobs:
         run: |
           set -euo pipefail
           make -s ci-image-config >> "$GITHUB_OUTPUT"
-          bases=$(make -s ci-image-config | sed -n 's/^bases=//p')
-          export CI_IMAGE_BASES="$bases"
-          # One declaration of each base's groups, read by the build (the
-          # matrix below) and by the per-base source hashes alike.
-          CI_IMAGE_GROUPS=$(make -s ci-image-config | sed -n 's/^groups=//p')
-          CI_IMAGE_BASE_GROUPS=$(make -s ci-image-config | sed -n 's/^base_groups=//p')
-          export CI_IMAGE_GROUPS CI_IMAGE_BASE_GROUPS
-          # Where a refresh reads each base's digest from (#139); empty is
-          # Docker Hub, as before.
-          CI_IMAGE_BASE_REGISTRY=$(make -s ci-image-config | sed -n 's/^base_registry=//p')
-          CI_IMAGE_BASE_MIRROR=$(make -s ci-image-config | sed -n 's/^base_mirror=//p')
-          export CI_IMAGE_BASE_REGISTRY CI_IMAGE_BASE_MIRROR
-          # The packager is on only when the Makefile says so: then its per-arch
-          # bases join the inputs, and its two arches join the matrix below.
+          # The one environment the script reads, as make gives it.
+          eval "$(make -s ci-image-env)"
+          # Whether the packager is on, for its matrix below.
           pk=$(make -s ci-image-config | sed -n 's/^packager=//p')
-          if [ "$pk" = 1 ]; then
-            export PACKAGER_IMAGE_ENABLED=1
-            export PACKAGER_BASE_AMD64=$(make -s ci-image-config | sed -n 's/^packager_base_amd64=//p')
-            export PACKAGER_BASE_ARM64=$(make -s ci-image-config | sed -n 's/^packager_base_arm64=//p')
-          fi
           flag=; [ "$REFRESH" = true ] && flag=--refresh
           python3 scripts/ci-image.py inputs $flag > inputs.env
           cat inputs.env
-          # Each owing base x arch, on its native runner, with the base's own
-          # tag: named from its own snapshot, so the image is tagged with the
-          # snapshot it was built from (the snapshot subcommand reads the
-          # inputs sourced here). An empty list is harmless: the build job's
-          # `if` skips it.
+          # The matrix is the script's (one entry per owing base and arch, each
+          # with the base's own tag), so a failing call fails this step: a
+          # shell loop under the jq pipe would not stop on an error.
           set -a; . ./inputs.env; set +a
-          matrix=$({
-          for b in $OWING; do
-            t=$(python3 scripts/ci-image.py tag "$b")
-            for a in amd64:ubuntu-latest arm64:ubuntu-24.04-arm; do
-              printf '{"base":"%s","key":"%s","arch":"%s","runs_on":"%s","groups":"%s","tag":"%s"}\n' \
-                "$b" "$(python3 scripts/ci-image.py key "$b")" \
-                "${a%%:*}" "${a#*:}" "$(python3 scripts/ci-image.py groups "$b")" "$t"
-            done
-          done
-          } | jq -sc '{include: .}')
+          matrix=$(python3 scripts/ci-image.py matrix --owing "$OWING")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           # The packager has its own job and matrix, set only when it is on.
           if [ "$pk" = 1 ]; then
@@ -211,6 +186,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          eval "$(make -s ci-image-env)"
           # Exported, so `snapshot` reads the inputs it is asked about: the
           # base's own override if the pin has one, else the global snapshot.
           set -a; . ./inputs.env; set +a
@@ -315,7 +291,7 @@ jobs:
     # results it needs -- the CI build's success, the packager's success or
     # skip -- and still never runs when nothing was owed or something failed.
     if: >-
-      always() && !cancelled() &&
+      always() && !cancelled() && needs.resolve.result == 'success' &&
       (needs.resolve.outputs.owing != '' || needs.resolve.outputs.packager_owes == '1') &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
       (needs.packager.result == 'success' || needs.packager.result == 'skipped')
@@ -350,27 +326,22 @@ jobs:
           # What was built: the owing bases, and whether the packager owes.
           OWING: ${{ needs.resolve.outputs.owing }}
           PACKAGER_OWES: ${{ needs.resolve.outputs.packager_owes }}
-          # The packager's keys are written and compared only when it is on.
-          PACKAGER_IMAGE_ENABLED: ${{ needs.resolve.outputs.packager }}
           PREPO: ${{ needs.resolve.outputs.packager_repo }}
-          PACKAGER_GROUPS: ${{ needs.resolve.outputs.packager_groups }}
         run: |
           set -euo pipefail
-          CI_IMAGE_BASES=$(make -s ci-image-config | sed -n 's/^bases=//p')
-          export CI_IMAGE_BASES
-          CI_IMAGE_GROUPS=$(make -s ci-image-config | sed -n 's/^groups=//p')
-          CI_IMAGE_BASE_GROUPS=$(make -s ci-image-config | sed -n 's/^base_groups=//p')
-          export CI_IMAGE_GROUPS CI_IMAGE_BASE_GROUPS
-          # The snapshot each base's tag is named from (the tag subcommand).
+          # The same environment every make recipe gives the script.
+          eval "$(make -s ci-image-env)"
           set -a; . art/inputs.env; set +a
           # Fresh lines for the bases that were built, and for the packager
           # when it was; assemble carries the rest from the committed pin and
           # refuses a pin that would keep a stale line for a base that owes.
+          # Each value is assigned before it is written, so a failed call
+          # fails the step (the pipe below is under pipefail).
           {
             cat art/inputs.env
             for b in $OWING; do
-              k=$(python3 scripts/ci-image.py key "$b")
-              t=$(python3 scripts/ci-image.py tag "$b")
+              k=$(python3 scripts/ci-image.py key "$b") || exit 1
+              t=$(python3 scripts/ci-image.py tag "$b") || exit 1
               docker buildx imagetools create -t "$REPO:$k-$t" \
                 "$REPO:$k-$t-amd64" "$REPO:$k-$t-arm64"
               d=$(docker buildx imagetools inspect "$REPO:$k-$t" \
@@ -378,12 +349,12 @@ jobs:
               echo "CI_IMAGE_$k=$REPO@$d"
               # One `arch=fp` word per file, one file per arch.
               mapfile -t fps < <(cat "art/fp-$k-"*)
-              echo "CI_IMAGE_FINGERPRINT_$k=$(python3 scripts/ci-image.py \
-                join-fingerprint "${fps[@]}")"
-              echo "CI_IMAGE_SOURCE_HASH_$k=$(python3 scripts/ci-image.py \
-                source-hash "$b")"
+              fp=$(python3 scripts/ci-image.py join-fingerprint "${fps[@]}") || exit 1
+              echo "CI_IMAGE_FINGERPRINT_$k=$fp"
+              sh=$(python3 scripts/ci-image.py source-hash "$b") || exit 1
+              echo "CI_IMAGE_SOURCE_HASH_$k=$sh"
             done
-            if [ "$PACKAGER_IMAGE_ENABLED" = 1 ] && [ "$PACKAGER_OWES" = 1 ]; then
+            if [ "$PACKAGER_OWES" = 1 ]; then
               # One multi-arch index over the two arches, as the CI image's.
               docker buildx imagetools create -t "$PREPO:packager-$TAG" \
                 "$PREPO:packager-$TAG-amd64" "$PREPO:packager-$TAG-arm64"
@@ -391,10 +362,10 @@ jobs:
                     --format '{{json .Manifest}}' | jq -r .digest)
               echo "CI_PACKAGER_IMAGE=$PREPO@$d"
               mapfile -t fps < <(cat "art/fp-packager-"*)
-              echo "CI_PACKAGER_FINGERPRINT=$(python3 scripts/ci-image.py \
-                join-fingerprint "${fps[@]}")"
-              echo "CI_PACKAGER_SOURCE_HASH=$(python3 scripts/ci-image.py \
-                packager-source-hash)"
+              fp=$(python3 scripts/ci-image.py join-fingerprint "${fps[@]}") || exit 1
+              echo "CI_PACKAGER_FINGERPRINT=$fp"
+              sh=$(python3 scripts/ci-image.py packager-source-hash) || exit 1
+              echo "CI_PACKAGER_SOURCE_HASH=$sh"
             fi
           } | python3 scripts/ci-image.py assemble --owing "$OWING" \
                 --packager-owes "$PACKAGER_OWES" --out new-pin.env

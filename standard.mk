@@ -2419,7 +2419,7 @@ endif
 # optional docker/ci-extra.sh, whose --fingerprint lines join the fingerprint.
 ifeq ($(HAS_CI_IMAGE),1)
 STD_TARGETS += ci-image-config ci-image-check ci-image-owing ci-image-build \
-               ci-image-smoke ci-image-base ci-image-migrate ci-shell
+               ci-image-smoke ci-image-base ci-image-migrate ci-image-env ci-shell
 
 CI_IMAGE_REPO         ?=
 CI_IMAGE_BASES        ?= ubuntu:24.04
@@ -2438,11 +2438,21 @@ VENDORED_FILES        += scripts/ci-image.py docker/ci.Dockerfile \
 
 $(call _std_require,CI_IMAGE_REPO,HAS_CI_IMAGE)
 
-_std_ci_image = CI_IMAGE_BASES='$(CI_IMAGE_BASES)' \
+# The one environment every ci-image.py call runs in: the image's and the
+# packager's. Make's recipes use it through the two names below, and the
+# workflow takes the same values from `make ci-image-env`, so the script's
+# answers cannot depend on which caller asked. The packager's variables are
+# set exactly when HAS_PACKAGER_IMAGE=1, as the script reads them.
+_std_ci_env = CI_IMAGE_BASES='$(CI_IMAGE_BASES)' \
     CI_IMAGE_GROUPS='$(CI_IMAGE_GROUPS)' \
     CI_IMAGE_BASE_GROUPS='$(CI_IMAGE_BASE_GROUPS)' \
     CI_IMAGE_BASE_REGISTRY='$(CI_IMAGE_BASE_REGISTRY)' \
-    CI_IMAGE_BASE_MIRROR='$(CI_IMAGE_BASE_MIRROR)' python3 scripts/ci-image.py
+    CI_IMAGE_BASE_MIRROR='$(CI_IMAGE_BASE_MIRROR)' \
+    PACKAGER_IMAGE_ENABLED='$(if $(filter 1,$(HAS_PACKAGER_IMAGE)),1,0)' \
+    PACKAGER_GROUPS='$(PACKAGER_GROUPS)' \
+    PACKAGER_BASE_AMD64='$(PACKAGER_IMAGE_BASE_AMD64)' \
+    PACKAGER_BASE_ARM64='$(PACKAGER_IMAGE_BASE_ARM64)'
+_std_ci_image = $(_std_ci_env) python3 scripts/ci-image.py
 
 # Offline: the pin is complete, well formed, and built from this tree's
 # image sources. So it hangs off `lint` -- a PR that edits the Dockerfile,
@@ -2470,6 +2480,11 @@ ci-image-config: ## Print the CI image settings as KEY=VALUE (plumbing)
 # owes, as KEY=VALUE lines the workflow appends to its outputs. The workflow
 # builds every base when CI_IMAGE_OWING_ALL=1 (a schedule, a dispatch, or a
 # refresh); otherwise only what the committed pin says owes.
+# The environment as `export` lines: the workflow evals it, so its steps and
+# these recipes read the same values.
+ci-image-env: ## Print the environment every ci-image.py call runs in (plumbing)
+	@$(_std_ci_image) env
+
 ci-image-owing: ## [CI_IMAGE_OWING_ALL=1] Print the bases and packager that owe a rebuild (plumbing)
 	@o=$$($(_std_ci_image) owing $(if $(CI_IMAGE_OWING_ALL),--all)) || exit 1; \
 	 $(if $(filter 1,$(HAS_PACKAGER_IMAGE)),p=$$($(_std_packager_image) packager-owes $(if $(CI_IMAGE_OWING_ALL),--all)) || exit 1,p=0); \
@@ -2550,12 +2565,7 @@ PACKAGER_GROUPS           ?= packager
 VENDORED_FILES            += docker/packager.Dockerfile
 $(call _std_require,PACKAGER_IMAGE_REPO,HAS_PACKAGER_IMAGE)
 
-_std_packager_image = PACKAGER_IMAGE_ENABLED=1 \
-    CI_IMAGE_BASES='$(CI_IMAGE_BASES)' \
-    PACKAGER_GROUPS='$(PACKAGER_GROUPS)' \
-    PACKAGER_BASE_AMD64='$(PACKAGER_IMAGE_BASE_AMD64)' \
-    PACKAGER_BASE_ARM64='$(PACKAGER_IMAGE_BASE_ARM64)' \
-    python3 scripts/ci-image.py
+_std_packager_image = $(_std_ci_image)
 
 # Offline, like ci-image-check: a PR that edits the packager's Dockerfile or
 # bootstrap.toml cannot merge on the old packager image.
@@ -2794,7 +2804,7 @@ _STD_SECTION = case "$$t" in \
     changelog-check|changelog-sections-check|changelog-assemble \
         |changelog-assembled-check|changelog-version-check) tsec="Changelog";; \
     test-examples) tsec="Examples";; \
-    ci-image-config|ci-image-check|ci-image-owing|ci-image-build|ci-image-smoke|ci-image-base|ci-shell) \
+    ci-image-config|ci-image-env|ci-image-check|ci-image-owing|ci-image-migrate|ci-image-build|ci-image-smoke|ci-image-base|ci-shell) \
         tsec="CI-image";; \
     packager-image-check|packager-image-build|packager-image-smoke) tsec="Packager-image";; \
     standard-check|standard-update|standard-files|help-check|ghost-check|hook-dispatch-check|hook-stage-check|tracked-paths-check|workflow-timeout-check|workflow-dispatch-check|close-keywords-check|self-hosted-check) \

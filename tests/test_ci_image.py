@@ -897,7 +897,7 @@ class TestTheRecipes(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("ci_recipes", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        with contextlib.chdir(self.root):
+        with _in_dir(self.root):
             legacy = mod._legacy_source_hash()
         pk = self.workflow("python3 scripts/ci-image.py packager-source-hash")
         self.assertEqual(pk.returncode, 0, pk.stderr)

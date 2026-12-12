@@ -125,9 +125,14 @@ _std_vendor_src = case "x$$f" in \
 # the file is tracked, and standard-check says how many it skipped. Only exit
 # 1 means untracked; any other failure is git itself broken (no repository,
 # a safe.directory refusal, a corrupt index) and fails the recipe (#302).
-_std_mode = want=-; \
-    if [ "$$(head -c2 "$$f")" = '\#!' ]; then want=x; fi; \
-    have=?; \
+#
+# Two halves so standard-update can read the content rule from a FETCHED copy
+# (the file on disk is still the old one) while git is asked about the real
+# path (#305): _std_want reads $$f's bytes, _std_have asks git about $$f.
+_std_want = want=-; \
+    if [ "$$(head -c2 "$$f")" = '\#!' ]; then want=x; fi
+_std_mode = $(_std_want); $(_std_have)
+_std_have = have=?; \
     gerr=$$(git ls-files --error-unmatch -- "$$f" 2>&1 >/dev/null); \
     grc=$$?; \
     if [ "$$grc" = 0 ]; then \
@@ -2813,23 +2818,40 @@ standard-update: ## Re-fetch every vendored file from canonical
 	: "a pass that replaced standard.mk re-runs in a FRESH make, which"; \
 	: "re-parses it. That run finds standard.mk unchanged, so it cannot loop."; \
 	std_changed=0; \
+	: "Two phases (#305). Phase 1 fetches every file and reads every mode"; \
+	: "(git) into a staging dir, so a failed fetch or a broken git leaves the"; \
+	: "tree and the index exactly as they were. Phase 2 replaces the files."; \
+	stage=$$($(_STD_TMPDIR)) || exit 1; \
+	trap 'rm -rf "$$stage"' EXIT; \
+	i=0; : > "$$stage/plan"; \
 	for f in $(STANDARD_FILE) $(VENDORED_FILES); do \
 	    $(_std_vendor_src); \
-	    tmp=$$($(_STD_TMP)) || exit 1; \
-	    if ! curl -fsSL "$$u" -o "$$tmp" 2>/dev/null; then \
-	        rm -f "$$tmp"; \
+	    i=$$((i + 1)); new="$$stage/$$i"; \
+	    if ! curl -fsSL "$$u" -o "$$new" 2>/dev/null; then \
 	        echo "standard-update: cannot fetch $$u — refusing to leave a"; \
 	        echo "  half-updated tree. Fix the fetch and re-run."; \
 	        exit 1; \
 	    fi; \
-	    if cmp -s "$$tmp" "$$f" 2>/dev/null; then rm -f "$$tmp"; \
-	    else mkdir -p "$$(dirname "$$f")"; \
-	         mv "$$tmp" "$$f"; \
-	         echo "  updated $$f"; \
-	         if [ "$$f" = "$(STANDARD_FILE)" ]; then std_changed=1; fi; fi; \
 	    : "The mode follows the content, changed or not: a file whose bytes"; \
-	    : "already match can still have the wrong bit (#289)."; \
-	    $(_std_mode); \
+	    : "already match can still have the wrong bit (#289). The content is"; \
+	    : "the FETCHED copy; git is asked about the real path."; \
+	    real="$$f"; f="$$new"; $(_std_want); f="$$real"; $(_std_have); \
+	    oid=; path=; flag=; \
+	    if [ "$$have" != '?' ] && [ "$$want" != "$$have" ]; then \
+	        oid=$$(git ls-files -s -- "$$f" | cut -d' ' -f2); \
+	        path=$$(git ls-files --full-name -- "$$f"); \
+	        flag=$$(git ls-files -v -- "$$f" | cut -c1); \
+	    fi; \
+	    printf '%s|%s|%s|%s|%s|%s|%s\n' "$$f" "$$new" "$$want" "$$have" \
+	        "$$oid" "$$path" "$$flag" >> "$$stage/plan"; \
+	done; \
+	while IFS='|' read -r f new want have oid path flag; do \
+	    if ! cmp -s "$$new" "$$f" 2>/dev/null; then \
+	        mkdir -p "$$(dirname "$$f")"; \
+	        mv "$$new" "$$f"; \
+	        echo "  updated $$f"; \
+	        if [ "$$f" = "$(STANDARD_FILE)" ]; then std_changed=1; fi; \
+	    fi; \
 	    chmod 644 "$$f"; \
 	    if [ "$$want" = x ]; then chmod +x "$$f"; fi; \
 	    : "Only the index MODE changes: --cacheinfo keeps the entry's blob."; \
@@ -2837,9 +2859,6 @@ standard-update: ## Re-fetch every vendored file from canonical
 	    : "leaving a partial index beside every other updated file (#295)."; \
 	    if [ "$$have" != '?' ] && [ "$$want" != "$$have" ]; then \
 	        mode=100644; [ "$$want" = x ] && mode=100755; \
-	        oid=$$(git ls-files -s -- "$$f" | cut -d' ' -f2); \
-	        path=$$(git ls-files --full-name -- "$$f"); \
-	        flag=$$(git ls-files -v -- "$$f" | cut -c1); \
 	        git update-index --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
 	        : "--cacheinfo rewrites the whole entry and drops its flags: ls-files"; \
 	        : "-v shows S skip-worktree, h assume-unchanged, s both (#299)."; \
@@ -2852,7 +2871,8 @@ standard-update: ## Re-fetch every vendored file from canonical
 	        esac; \
 	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
 	    fi; \
-	done; \
+	done < "$$stage/plan"; \
+	rm -rf "$$stage"; trap - EXIT; \
 	if [ "$$std_changed" = 1 ]; then \
 	    echo "standard-update: $(STANDARD_FILE) changed — re-running with it"; \
 	    exec $(MAKE) --no-print-directory standard-update; \

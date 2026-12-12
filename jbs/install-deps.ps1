@@ -254,11 +254,18 @@ if (-not $Group) {
 
 $winget = Get-JbWinget
 if (-not $winget -and -not $DryRun) {
+    # winget ships in App Installer, which a fresh image may lack: install it.
+    $winget = Install-JbWinget
+}
+if (-not $winget -and -not $DryRun) {
     [Console]::Error.WriteLine(
         'install-deps: winget not found. Install "App Installer" from the ' +
         'Microsoft Store, or run: ' +
         'irm https://just-buildit.github.io/get-jb.ps1 | iex')
     exit 1
+}
+if (-not $winget -and $DryRun -and -not (Test-Path Env:JB_WINGET)) {
+    Write-Note 'winget is missing: a real run would install App Installer first'
 }
 if (-not $winget) { $winget = 'winget' }
 

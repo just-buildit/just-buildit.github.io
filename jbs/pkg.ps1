@@ -19,9 +19,10 @@
     decoding. Measured 2026-09-20 against winget v1.29.290 (pkg.sh).
 
     The flag list in Get-JbWingetFlag is held equal to pkg.sh's
-    _WINGET_INSTALL_FLAGS and to get-jb.ps1's copy by a test. get-jb.ps1 is
-    fetched on its own (irm | iex) and cannot dot-source this file, which
-    is the only reason a second copy exists.
+    _WINGET_INSTALL_FLAGS and to get-jb.ps1's copy by a test, and so is
+    Install-JbWingetFromStore. get-jb.ps1 is fetched on its own (irm | iex)
+    and cannot dot-source this file, which is the only reason a second copy
+    exists.
 
     Environment (tests):
       JB_WINGET    use this winget; empty means "no winget"
@@ -63,6 +64,75 @@ function Get-JbWinget {
     $cmd = Get-Command winget -CommandType Application `
         -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd) { $cmd.Source }
+}
+
+function Install-JbWingetFromStore {
+    <#
+    .SYNOPSIS
+        Put winget on this machine: register or download App Installer.
+    .DESCRIPTION
+        winget ships inside App Installer (Microsoft.DesktopAppInstaller).
+        Two documented routes, cheapest first: register the copy Windows
+        already carries for the user (a fresh profile or image often has the
+        package but not its registration), else download the bundle from
+        Microsoft's stable link and add it. Throws when neither works: Windows
+        Server and LTSC have no Store and need the manual route.
+    #>
+    $ErrorActionPreference = 'Stop'
+    $family = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage $family
+        return
+    } catch {
+        Write-Verbose "register by family name failed: $($_.Exception.Message)"
+    }
+    $bundle = Join-Path ([IO.Path]::GetTempPath()) "$family.msixbundle"
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = `
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $bundle -UseBasicParsing
+        Add-AppxPackage -Path $bundle
+    } finally {
+        Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-JbWinget {
+    <#
+    .SYNOPSIS
+        The winget to run, installing App Installer first when there is none.
+        Nothing when it still cannot be had; the caller says what to do.
+    .DESCRIPTION
+        Never touches a machine that has winget. JB_WINGET set at all (even
+        to empty, "pretend there is none") means a test is steering, so the
+        real installer is not run unless the test passes its own -Installer.
+    .PARAMETER Installer
+        What puts winget on the machine. Defaults to
+        Install-JbWingetFromStore; a test passes a stub.
+    .EXAMPLE
+        $winget = Install-JbWinget
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([scriptblock]$Installer)
+    $have = Get-JbWinget
+    if ($have) { return $have }
+    if (-not $Installer) {
+        if (Test-Path Env:JB_WINGET) { return }
+        $Installer = { Install-JbWingetFromStore }
+    }
+    try { & $Installer } catch {
+        Write-Warning "could not install winget (App Installer): $($_.Exception.Message)"
+        return
+    }
+    $now = Get-JbWinget
+    if ($now) { return $now }
+    # A fresh registration is an app-execution alias that this process's PATH
+    # may predate.
+    if ($env:LOCALAPPDATA) {
+        $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+        if (Test-Path -LiteralPath $alias -PathType Leaf) { return $alias }
+    }
 }
 
 function Test-JbWingetInstalled {

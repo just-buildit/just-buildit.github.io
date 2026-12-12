@@ -821,6 +821,20 @@ class AdopterModes(unittest.TestCase):
         self.assertEqual(lock.read_text().strip(), "foreign", out)
         self.assertEqual(self.modes()["tool.sh"], "100755", out)
 
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
+    def test_a_signal_after_the_disarm_is_still_ignored(self) -> None:
+        # The disarm after the rename keeps signals IGNORED (`trap ''`). A
+        # `trap -` there would restore the defaults, and a TERM landing
+        # later (here from the `cat` that prints the messages, which runs
+        # after the disarm) would kill a finished update with 143.
+        self.need_an_index_edit()
+        cat = self.shim_dir("cat", "kill -TERM $PPID; sleep 0.3", True)
+        r = self.make("standard-update", cat)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(self.modes()["tool.sh"], "100755", out)
+        self.assertFalse((self.app / ".git" / "index.lock").exists(), out)
+
     def mutate_between_the_phases(self, commands: str) -> str:
         """Run standard-update, changing the index after phase 1.
 

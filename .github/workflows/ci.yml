@@ -1551,7 +1551,12 @@ jobs:
           esac
       - uses: actions/checkout@v7.0.1
       - name: test_std_modes on the old git
-        run: python3 tests/test_std_modes.py
+        # The workspace is owned by the runner's uid, not this container's
+        # root: without safe.directory git refuses it (exit 128) and the
+        # canonical-tree test fails for a reason that is not under test.
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3 tests/test_std_modes.py
 
   ci-passed:
     name: CI passed

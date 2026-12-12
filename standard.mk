@@ -2851,6 +2851,11 @@ standard-files: ## Print standard.mk and every vendored file (plumbing)
 # vendored file needed two passes and the adopter bot runs one
 # (just-buildit.github.io#76). The second pass finds standard.mk unchanged,
 # so it cannot loop.
+# The vendored list reaches both recipes through the environment, not
+# inline: a repo with many vendored files would otherwise push them past the
+# Windows command-line limit above (the list is also not repeated per loop).
+standard-update standard-check: export _STD_FILES = $(STANDARD_FILE) $(VENDORED_FILES)
+
 standard-update: ## Re-fetch every vendored file from canonical
 	@if [ -z "$(STANDARD_URL)" ]; then \
 	    echo "standard-update: STANDARD_URL is empty — nothing is vendored"; \
@@ -2866,7 +2871,7 @@ standard-update: ## Re-fetch every vendored file from canonical
 	trap 'traps_off; if [ -n "$$lock_owned" ]; then rm -f "$$lock"; lock_owned=; fi; rm -rf "$$stage"' EXIT; \
 	traps_on; \
 	i=0; : > "$$stage/plan"; \
-	for f in $(STANDARD_FILE) $(VENDORED_FILES); do \
+	for f in $$_STD_FILES; do \
 	    $(_std_vendor_src); \
 	    i=$$((i + 1)); new="$$stage/$$i"; \
 	    if ! curl -fsSL "$$u" -o "$$new" 2>/dev/null; then \
@@ -2961,7 +2966,7 @@ standard-check: ## Verify every vendored file matches canonical
 	    exit 0; \
 	fi; \
 	n=0; fail=0; untracked=0; skipped=; \
-	for f in $(STANDARD_FILE) $(VENDORED_FILES); do \
+	for f in $$_STD_FILES; do \
 	    $(_std_vendor_src); \
 	    if [ ! -f "$$f" ]; then \
 	        echo "ERROR: $$f is vendored but missing from this repo."; \

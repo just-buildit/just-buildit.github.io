@@ -683,7 +683,7 @@ class AdopterModes(unittest.TestCase):
         # command line, cut at 8191 characters: standard-update ran past it
         # and the shell saw a truncated script. Every target is measured, in
         # a repo with every feature on (so none is left out by an ifeq) and
-        # the default vendored list. `-o` marks the prerequisites old, so
+        # 40 extra vendored paths. `-o` marks the prerequisites old, so
         # only the target's own recipe is printed, and MAKE=true keeps -n
         # from running a re-exec line.
         where = self.tmp / "all"
@@ -695,6 +695,13 @@ class AdopterModes(unittest.TestCase):
             "CI_IMAGE_REPO = o/r\nPACKAGER_IMAGE_REPO = o/p\n"
             "VERSION_PROBES = pyproject.toml\n"
             + "".join(f"HAS_{n} = 1\n" for n in self.FEATURES)
+            # 40 more vendored paths: just-makeit holds 20 and a repo may
+            # hold more. The list must not travel on the command line.
+            + "".join(
+                f"VENDORED_FILES += scripts/vendored-file-{i:02d}.py\n"
+                f".github/workflows/vendored-workflow-{i:02d}.yml\n"
+                for i in range(20)
+            ).replace("\n.github", " .github")
             + "include standard.mk\n"
         )
 

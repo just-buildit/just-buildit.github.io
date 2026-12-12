@@ -601,22 +601,34 @@ class AdopterModes(unittest.TestCase):
         self.assertNotIn("exists", out)
         self.assertEqual(self.tree_state(), before, out)
 
-    def test_every_replacing_step_fails_the_run(self) -> None:
+    def assert_failing_step_fails_the_run(self, name: str, body: str) -> None:
         # R4: a failing chmod or mv used to be ignored, and the run went on
         # to report a mode change that never happened.
         self.need_an_index_edit()
         before_index = self.index_state()
-        for name in ("chmod", "mv"):
-            with self.subTest(failing=name):
-                shim = self.shim_dir(name, "exit 1", False)
-                r = self.make("standard-update", shim)
-                out = r.stdout + r.stderr
-                self.assertNotEqual(r.returncode, 0, out)
-                self.assertNotIn("mode    ", out)
-                self.assertEqual(self.index_state(), before_index, out)
-                self.assertFalse(
-                    (self.app / ".git" / "index.lock").exists(), out
-                )
+        shim = self.shim_dir(name, body, True)
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertNotIn("mode    ", out)
+        self.assertEqual(self.index_state(), before_index, out)
+        self.assertFalse((self.app / ".git" / "index.lock").exists(), out)
+
+    def test_a_failing_chmod_fails_the_run(self) -> None:
+        self.assert_failing_step_fails_the_run("chmod", "exit 1")
+
+    def test_a_failing_file_replace_fails_the_run(self) -> None:
+        # Every mv but the rename of the lock.
+        self.assert_failing_step_fails_the_run(
+            "mv", "case \"$1\" in *.lock) ;; *) exit 1 ;; esac"
+        )
+
+    def test_a_failing_index_rename_fails_the_run(self) -> None:
+        # Only the rename of the lock over the index; the files are already
+        # replaced by then, and the mode lines must not have been printed.
+        self.assert_failing_step_fails_the_run(
+            "mv", "case \"$1\" in *.lock) exit 1 ;; esac"
+        )
 
     def test_oid_and_flags_are_read_from_the_locked_copy(self) -> None:
         # R5: read before the lock, they could be stale by the time they are

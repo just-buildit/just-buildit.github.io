@@ -2471,8 +2471,9 @@ ci-image-config: ## Print the CI image settings as KEY=VALUE (plumbing)
 # builds every base when CI_IMAGE_OWING_ALL=1 (a schedule, a dispatch, or a
 # refresh); otherwise only what the committed pin says owes.
 ci-image-owing: ## [CI_IMAGE_OWING_ALL=1] Print the bases and packager that owe a rebuild (plumbing)
-	@printf '%s\n' 'owing='"$$($(_std_ci_image) owing $(if $(CI_IMAGE_OWING_ALL),--all))" \
-	    $(if $(filter 1,$(HAS_PACKAGER_IMAGE)),'packager_owes='"$$($(_std_packager_image) packager-owes $(if $(CI_IMAGE_OWING_ALL),--all))",'packager_owes=0')
+	@o=$$($(_std_ci_image) owing $(if $(CI_IMAGE_OWING_ALL),--all)) || exit 1; \
+	 $(if $(filter 1,$(HAS_PACKAGER_IMAGE)),p=$$($(_std_packager_image) packager-owes $(if $(CI_IMAGE_OWING_ALL),--all)) || exit 1,p=0); \
+	 printf 'owing=%s\n' "$$o"; printf 'packager_owes=%s\n' "$$p"
 
 # Builds the FIRST base for this machine's arch from the PINNED inputs, so a
 # local image is the pinned one. BASE=<image> picks another listed base.

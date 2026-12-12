@@ -874,12 +874,33 @@ def _owes(base: str, pin: "dict[str, str]", refresh: bool) -> bool:
     if refresh:
         return True
     k = key(base)
+    hash_key = f"CI_IMAGE_SOURCE_HASH_{k}"
     names = [n.format(k=k) for n in _CI_KEYS]
-    if any(not pin.get(n) for n in names):
+    # A legacy pin this tree still matches was built from these bytes: its
+    # images are current, so a base missing only its per-base hash does not
+    # owe. `migrate` writes that hash without a rebuild.
+    legacy = _legacy_pin(pin) and not pin.get(hash_key)
+    if legacy:
+        names.remove(hash_key)
+    if any(not _shape(n, pin.get(n, "")) for n in names):
         return True
     if not pin[f"CI_BASE_{k}"].startswith(base.split("@")[0] + "@"):
         return True
-    return pin[f"CI_IMAGE_SOURCE_HASH_{k}"] != source_hash(base)
+    if legacy:
+        return False
+    return pin[hash_key] != source_hash(base)
+
+
+def _legacy_pin(pin: "dict[str, str]") -> bool:
+    """Is ``pin`` a legacy pin that this tree still matches?
+
+    Its single ``CI_IMAGE_SOURCE_HASH`` equals ``_legacy_source_hash()``, so
+    its pinned images were built from the bytes now in the tree.
+
+    >>> _legacy_pin({}) or _legacy_pin({"CI_IMAGE_SOURCE_HASH": "x"})
+    False
+    """
+    return pin.get("CI_IMAGE_SOURCE_HASH") == _legacy_source_hash()
 
 
 def owing(pin: "dict[str, str]", refresh: bool) -> "list[str]":
@@ -981,7 +1002,13 @@ def check() -> int:
     pin = read_pin()
     bad = [k for k in _pin_keys() if not _shape(k, pin.get(k, ""))]
     if bad:
-        print(f"ci-image-check: {PIN} lacks or misforms {bad}")
+        hint = (
+            " The pin is the legacy one and this tree still matches it: run "
+            "`make ci-image-migrate` and commit the pin it writes."
+            if _legacy_pin(pin)
+            else ""
+        )
+        print(f"ci-image-check: {PIN} lacks or misforms {bad}.{hint}")
         return 1
     _overrides(pin)  # exits on a stray, malformed or redundant override
     for base in owing(pin, False):
@@ -990,13 +1017,17 @@ def check() -> int:
         missing = [
             n.format(k=k) for n in _CI_KEYS if not pin.get(n.format(k=k))
         ]
-        why = f"lacks {missing}" if missing else "moved without a repin"
+        why = (
+            f"lacks {missing}"
+            if missing
+            else f"its sources moved without a repin ({DOCKERFILE}, {EXTRA}, "
+            f"{BOOTSTRAP}'s groups {' '.join(groups_for(base))})"
+        )
         print(
-            f"ci-image-check: the image of {base} {why}: its sources "
-            f"({DOCKERFILE}, {EXTRA}, {BOOTSTRAP}'s groups "
-            f"{' '.join(groups_for(base))}) are the tree's.\n"
-            f"  pinned: {pin.get(f'CI_IMAGE_SOURCE_HASH_{k}', '<none>')}\n"
-            f"  tree:   {want}\n"
+            f"ci-image-check: the image of {base} {why}.\n"
+            "  pinned hash: "
+            f"{pin.get(f'CI_IMAGE_SOURCE_HASH_{k}', '<none>')}\n"
+            f"  tree hash:   {want}\n"
             "  A push of this branch builds the image and commits its pin; "
             "or dispatch the CI image workflow on it."
         )

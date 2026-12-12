@@ -212,7 +212,7 @@ class AdopterModes(unittest.TestCase):
         # #299: an intent-to-add entry holds the empty blob, so rewriting its
         # mode with --cacheinfo staged a 0-byte file (status ' A' -> 'AM').
         # It is treated as untracked: named, not touched.
-        self.git("rm", "-q", "--cached", "tool.sh")
+        self.git("rm", "-q", "-f", "--cached", "tool.sh")
         self.git("add", "-N", "tool.sh")
         before = self.entry("tool.sh")
         for target in ("standard-check", "standard-update"):

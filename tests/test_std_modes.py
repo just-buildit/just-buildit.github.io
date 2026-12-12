@@ -347,6 +347,45 @@ class AdopterModes(unittest.TestCase):
                 self.assertNotEqual(r.returncode, 0, out)
                 self.assertIn("git ls-files failed", out)
 
+    def index_state(self) -> tuple[str, str]:
+        """``ls-files -s`` (modes, blobs) and ``-v`` (flags) as one pair."""
+        return tuple(  # type: ignore[return-value]
+            subprocess.run(
+                ["git", "-C", str(self.app), "ls-files", opt],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            for opt in ("-s", "-v")
+        )
+
+    def test_a_failed_index_write_leaves_the_index_untouched(self) -> None:
+        # #305: the index is all-or-nothing. Two entries need their mode
+        # changed; the shim lets the first update-index through and fails the
+        # second. Edited in place, the first would stay changed.
+        self.git("update-index", "--chmod=-x", "tool.sh")
+        self.git("update-index", "--chmod=+x", "plain.txt")
+        before = self.index_state()
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        real = pathlib.PurePath(shutil.which("git") or "git").as_posix()
+        count = (self.tmp / "count").as_posix()
+        (shim / "git").write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = update-index ]; then\n'
+            f'  echo x >> "{count}"\n'
+            f'  [ "$(wc -l < "{count}")" -lt 2 ] || '
+            '{ echo "fatal: shim" >&2; exit 128; }\n'
+            "fi\n"
+            f'exec "{real}" "$@"\n'
+        )
+        (shim / "git").chmod(0o755)
+        r = self.make("standard-update", shim)
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertEqual((self.tmp / "count").read_text(), "x\nx\n", out)
+        self.assertEqual(self.index_state(), before, out)
+
 
 class RuleAgreement(unittest.TestCase):
     """The ``#!`` rule is written twice; this is the gate that they agree.

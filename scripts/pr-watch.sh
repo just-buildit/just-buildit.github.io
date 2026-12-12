@@ -234,8 +234,8 @@ action_required_runs() {
 
 # report_action_required REPO LINE -- what to do about one such run.
 report_action_required() {
-  local repo="$1" word id name
-  read -r word id name <<<"$2"
+  local repo="$1" id name
+  read -r _ id name <<<"$2"
   echo "::warning:: run $id ($name) on the head is waiting for approval"
   echo "  (action_required): its jobs have not started, so its checks,"
   echo "  the gate among them, cannot report. A head pushed with"

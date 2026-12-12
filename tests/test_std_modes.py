@@ -668,24 +668,68 @@ class AdopterModes(unittest.TestCase):
 
     # -- residual races (#310) ---------------------------------------------
 
-    def test_the_recipes_fit_a_windows_command_line(self) -> None:
+    COMMANDS = (
+        "BENCH_CMD BENCH_COMPARE_CMD BENCH_SAVE_CMD BUMP_VERSION_CMD "
+        "COVERAGE_CMD COVERAGE_GATE_CMD DOXYGEN_CHECK_CMD PYEXT_CMD "
+        "RELEASE_WATCH_CMD TEST_EXAMPLES_CMD TEST_CMD TEST_FAST_CMD"
+    ).split()
+    FEATURES = (
+        "C PYTHON RUST DOCS DOXYGEN BENCH COVERAGE PR_WATCH RELEASE "
+        "CHANGELOG EXAMPLES CI_IMAGE PACKAGER_IMAGE"
+    ).split()
+
+    def test_every_recipe_fits_a_windows_command_line(self) -> None:
         # A native Windows make passes the shell the whole recipe as one
         # command line, cut at 8191 characters: standard-update ran past it
-        # and the shell saw a truncated script. MAKE=true keeps -n from
-        # running the re-exec line.
-        for target in ("standard-update", "standard-check"):
-            with self.subTest(target=target):
-                r = subprocess.run(
-                    ["make", "-n", "-s", "--no-print-directory", "-C",
-                     str(self.app), target, "MAKE=true"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=HANG_SECONDS,
-                    check=True,
-                )
-                self.assertLess(len(r.stdout), 8000, target)
+        # and the shell saw a truncated script. Every target is measured, in
+        # a repo with every feature on (so none is left out by an ifeq) and
+        # the default vendored list. `-o` marks the prerequisites old, so
+        # only the target's own recipe is printed, and MAKE=true keeps -n
+        # from running a re-exec line.
+        where = self.tmp / "all"
+        where.mkdir()
+        shutil.copy(STD, where / "standard.mk")
+        (where / "Makefile").write_text(
+            "".join(f"{c} = @true\n" for c in self.COMMANDS)
+            + "CLEAN_PATHS = dist/\nCHANGELOG_CODE_PATHS = src/\n"
+            "CI_IMAGE_REPO = o/r\nPACKAGER_IMAGE_REPO = o/p\n"
+            "VERSION_PROBES = pyproject.toml\n"
+            + "".join(f"HAS_{n} = 1\n" for n in self.FEATURES)
+            + "include standard.mk\n"
+        )
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["make", "-s", "--no-print-directory", "-C", str(where),
+                 *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=HANG_SECONDS,
+            )
+
+        db = run("-pqn")
+        self.assertEqual(db.returncode, 1, db.stderr)  # -q: nothing to do
+        prereqs: dict[str, set[str]] = {}
+        for hit in re.finditer(
+            r"^([A-Za-z0-9][A-Za-z0-9_.-]*):(?!=)[ \t]*([^\n]*)$",
+            db.stdout,
+            re.M,
+        ):
+            prereqs.setdefault(hit.group(1), set()).update(
+                hit.group(2).split("|")[0].split()
+            )
+        self.assertGreater(len(prereqs), 60, "the target list looks cut")
+        sizes = {}
+        for target, pre in prereqs.items():
+            old = [x for p in sorted(pre) for x in ("-o", p)]
+            sizes[target] = len(
+                run("-n", target, "MAKE=true", *old).stdout
+            )
+        worst = sorted(sizes.items(), key=lambda kv: -kv[1])[:5]
+        over = {t: n for t, n in sizes.items() if n >= 8000}
+        self.assertFalse(over, f"over the limit: {over}; worst: {worst}")
 
     @unittest.skipUnless(os.name == "posix", "needs POSIX signals")
     def test_a_second_signal_during_cleanup_still_removes_the_lock(

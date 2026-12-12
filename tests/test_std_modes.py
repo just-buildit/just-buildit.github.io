@@ -204,6 +204,19 @@ class AdopterModes(unittest.TestCase):
                 self.assertNotIn("cacheinfo", out)
                 self.assertNotIn("mode    plain.txt", out)
 
+    def test_a_broken_git_fails_instead_of_skipping(self) -> None:
+        # #302: only exit 1 from `git ls-files --error-unmatch` means
+        # untracked. Exit 128 (no repository here; a safe.directory refusal
+        # or a corrupt index are the same class) used to read as untracked,
+        # skipping every file, so the gate passed exactly when git was broken.
+        shutil.rmtree(self.app / ".git", onerror=_force_remove)
+        for target in ("standard-check", "standard-update"):
+            with self.subTest(target=target):
+                r = self.make(target)
+                out = r.stdout + r.stderr
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertIn("git ls-files failed", out)
+
 
 class CanonicalModes(unittest.TestCase):
     """Canonical's own files follow the same rule, so the source cannot drift."""

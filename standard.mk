@@ -118,11 +118,11 @@ _std_vendor_src = case "x$$f" in \
 # change both. Sets `want` (what the content says) and `have` (what the repo
 # holds), `x` or `-`. `have` is read from the git index, because a Windows
 # checkout may run with core.fileMode=false and the filesystem then says
-# nothing true about the mode. An UNTRACKED file has no index entry, and its filesystem
-# bit cannot be trusted either: on an all-executable mount (WSL on /mnt/c,
-# some network shares) chmod cannot clear it, so a comparison could never
-# pass (#296). `have` is then `?`: the mode is not checked until the file is
-# tracked, and standard-check says how many it skipped.
+# nothing true about the mode. An UNTRACKED file has no index entry, and its
+# filesystem bit cannot be trusted either: on an all-executable mount (WSL
+# on /mnt/c, some network shares) chmod cannot clear it, so a comparison
+# could never pass (#296). `have` is then `?`: the mode is not checked until
+# the file is tracked, and standard-check says how many it skipped.
 _std_mode = want=-; \
     if [ "$$(head -c2 "$$f")" = '\#!' ]; then want=x; fi; \
     have=?; \

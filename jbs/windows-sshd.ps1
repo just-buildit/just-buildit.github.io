@@ -627,6 +627,54 @@ function Get-ServicingRebootPending {
     @($ServicingRebootKeys | Where-Object { Test-Path -LiteralPath $_ })
 }
 
+function Sync-SshdDefaultShell {
+    <#
+    .SYNOPSIS
+        Make Shell the OpenSSH login shell (HKLM:\SOFTWARE\OpenSSH
+        DefaultShell), writing only when it is not already so.
+    .DESCRIPTION
+        A re-run changes nothing: when DefaultShell already names Shell the
+        registry is not opened for writing at all. That matters because the
+        write can be refused even from an elevated shell ("Requested
+        registry access is not allowed", measured on omni-x7358h with the
+        key's ACL granting Administrators FullControl), and a refusal here
+        used to abort the step before the firewall rule and the service.
+        A refusal is now a warning: sshd still starts, with the login shell
+        it already had.
+    .PARAMETER Key
+        The registry key; a parameter so a test can use one under HKCU.
+    .PARAMETER Writer
+        Creates the key and sets the value; a parameter so a test can make
+        the write fail or count it.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Shell,
+        [string]$Key = 'HKLM:\SOFTWARE\OpenSSH',
+        [scriptblock]$Writer = {
+            param($Key, $Shell)
+            if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+            New-ItemProperty -LiteralPath $Key -Name DefaultShell -Value $Shell -PropertyType String -Force | Out-Null
+        }
+    )
+    $current = $null
+    if (Test-Path -LiteralPath $Key) {
+        # The key can exist with no DefaultShell value yet (a fresh capability
+        # install); under strict mode reading a missing property throws.
+        $prop = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).PSObject.Properties['DefaultShell']
+        if ($prop) { $current = $prop.Value }
+    }
+    if ($current -eq $Shell) {
+        Write-Information "  ok    login shell $Shell (already set)"
+        return
+    }
+    try {
+        & $Writer $Key $Shell
+        Write-Information "  ok    login shell $Shell"
+    } catch {
+        $kept = if ($current) { $current } else { 'the Windows default (cmd.exe)' }
+        Write-Information "  warn  could not set the login shell to $Shell ($($_.Exception.Message.Trim())); ssh logins keep $kept"
+    }
+}
 function Invoke-JbWinPs51 {
     <#
     .SYNOPSIS
@@ -1029,10 +1077,7 @@ if (-not (Test-Path -LiteralPath $pwsh)) {
         throw "the PowerShell MSI did not install pwsh.exe at $pwsh (msiexec exit $($p.ExitCode))"
     }
 }
-New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell `
-    -Value $pwsh -PropertyType String -Force | Out-Null
-Write-Information "  ok    login shell $pwsh"
+Sync-SshdDefaultShell -Shell $pwsh
 
 # -- 6. firewall --------------------------------------------------------------
 # The capability creates this rule open to every address on every profile.

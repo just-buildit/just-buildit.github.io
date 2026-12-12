@@ -150,12 +150,24 @@ FAKE_GH = textwrap.dedent(
 
 # The watch loop's only sleep. Reaching it means the loop chose to WAIT
 # rather than exit; stopping there makes that choice observable at once.
+# FAKE_SLEEP_MAX lets the loop poll that many times first (default 1); each
+# sleep is counted in $FAKE_SLEEPS, which the fake `date` below reads.
 WAITING = "<fake sleep: the watcher is waiting>"
 FAKE_SLEEP = textwrap.dedent(
     f"""\
     #!/usr/bin/env bash
     echo "{WAITING}"
-    kill -TERM "$PPID"
+    n=$(( $(cat "$FAKE_SLEEPS" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$FAKE_SLEEPS"
+    if [ "$n" -ge "${{FAKE_SLEEP_MAX:-1}}" ]; then kill -TERM "$PPID"; fi
+    exit 0
+    """
+)
+# A clock that jumps past any deadline once the loop has slept once.
+FAKE_DATE = textwrap.dedent(
+    """\
+    #!/usr/bin/env bash
+    if [ -s "$FAKE_SLEEPS" ]; then echo 99999999; else echo 1000; fi
     """
 )
 
@@ -258,6 +270,8 @@ class FakeGh(unittest.TestCase):
         stuck: bool = False,
         held: bool = False,
         gate: str | None = None,
+        polls: int = 1,
+        clock: bool = False,
         **extra: object,
     ) -> subprocess.CompletedProcess[str]:
         """Run the real loop: PR open, every OTHER workflow's check green.
@@ -282,12 +296,17 @@ class FakeGh(unittest.TestCase):
         env.pop("GATE", None)
         if gate is not None:
             env["GATE"] = gate
+        if clock:
+            (self.bindir / "date").write_text(FAKE_DATE)
+            (self.bindir / "date").chmod(0o755)
         env.update(
             REPO=REPO,
             PATH=f"{self.bindir}{os.pathsep}{env['PATH']}",
             INTERVAL="0",
             QUIET="0",
             FAKE_GH_LOG=str(self.tmp / "reads.log"),
+            FAKE_SLEEPS=str(self.tmp / "sleeps"),
+            FAKE_SLEEP_MAX=str(polls),
         )
         return subprocess.run(
             ["bash", str(SCRIPT), "1809"],
@@ -527,16 +546,57 @@ class GhCannotAnswer(FakeGh):
 
 
 class GateAndApproval(FakeGh):
-    """just-buildit.github.io#324: never green before the gate reported, or
+    """just-buildit.github.io#324: never green before the gate PASSED, or
     while the head's run waits for approval (#94)."""
 
     GATE = "CI passed"
+
+    def gate_state(self, checks: str, gate: str) -> str:
+        r = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$1"; GATE="$2" gate_state "$3"',
+                "pr-watch-test",  # $0: NOT the script, or it runs main
+                str(SCRIPT),
+                gate,
+                checks,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_the_gate_state_is_its_own_bucket(self) -> None:
+        for checks, want in (
+            ("pass CI image\npass CI passed", "pass"),
+            ("pass CI image", "absent"),
+            ("pending CI passed", "pending"),
+            ("cancel CI passed", "cancel"),
+            ("skipping CI passed", "skipping"),
+            # A re-run leaves two of the name: as good as the worst.
+            ("pass CI passed\ncancel CI passed", "cancel"),
+            ("cancel CI passed\npass CI passed", "cancel"),
+        ):
+            with self.subTest(checks=checks):
+                self.assertEqual(self.gate_state(checks, self.GATE), want)
+
+    def test_a_gate_name_is_a_string_not_a_pattern(self) -> None:
+        """`CI (3.12)` is not `CI 3.12`, and `CI passed (push)` is not
+        `CI passed`."""
+        self.assertEqual(self.gate_state("pass CI 3.12", "CI (3.12)"), "absent")
+        self.assertEqual(self.gate_state("pass CI (3.12)", "CI (3.12)"), "pass")
+        self.assertEqual(self.gate_state("pass CI.3.12", "CI 3.12"), "absent")
+        self.assertEqual(
+            self.gate_state("pass CI passed (push)", self.GATE), "absent"
+        )
 
     def test_quick_checks_alone_are_not_green_when_a_gate_is_required(
         self,
     ) -> None:
         """The doppler shape: four `CI image` checks settled, CI not yet
-        started. Sabotage: drop the gate_present condition."""
+        started. Sabotage: drop the gate condition."""
         r = self.watch(
             gate=self.GATE,
             checks=[
@@ -544,8 +604,23 @@ class GateAndApproval(FakeGh):
             ],
         )
         self.assertNotIn("settled green", r.stdout)
-        self.assertIn(f"'{self.GATE}' has not reported", r.stdout)
+        self.assertIn(f"the gate '{self.GATE}' is absent", r.stdout)
         self.assertIn(WAITING, r.stdout)
+
+    def test_a_gate_that_did_not_pass_is_not_green(self) -> None:
+        """Cancelled and skipped are neither pending nor failing: read by
+        name alone they were "settled green"."""
+        for bucket in ("cancel", "skipping"):
+            with self.subTest(bucket=bucket):
+                r = self.watch(
+                    gate=self.GATE,
+                    checks=[
+                        {"name": "CI image", "bucket": "pass"},
+                        {"name": self.GATE, "bucket": bucket},
+                    ],
+                )
+                self.assertNotIn("settled green", r.stdout)
+                self.assertIn(f"the gate '{self.GATE}' is {bucket}", r.stdout)
 
     def test_the_gate_settled_green_is_green(self) -> None:
         r = self.watch(
@@ -557,26 +632,39 @@ class GateAndApproval(FakeGh):
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("all 2 checks settled green", r.stdout)
-
-    def test_a_gate_named_inside_another_name_is_not_the_gate(self) -> None:
-        """A whole-line match: `CI passed (push)` is not `CI passed`."""
-        r = self.watch(
-            gate=self.GATE,
-            checks=[{"name": f"{self.GATE} (push)", "bucket": "pass"}],
-        )
-        self.assertNotIn("settled green", r.stdout)
+        self.assertIn(f"gate: {self.GATE})", r.stdout)
 
     def test_no_gate_required_reads_as_before(self) -> None:
         r = self.watch(gate="")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.reads(), READS)
+        self.assertIn("gate: none)", r.stdout)
+
+    def test_the_timeout_names_the_gate_it_waited_for(self) -> None:
+        """Not "checks never settled": they did. Sabotage: the old line."""
+        r = self.watch(
+            gate=self.GATE,
+            polls=5,
+            clock=True,
+            checks=[{"name": "CI image", "bucket": "pass"}],
+        )
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(
+            f"waiting for the gate '{self.GATE}' (last seen: absent)", r.stdout
+        )
+        self.assertNotIn("checks never settled", r.stdout)
 
     def test_action_required_runs_names_the_held_run(self) -> None:
         new = NEW_1809
         env = self.env(
-            {_head_runs_key(new["head_sha"]): {
-                "workflow_runs": [_held(new), dict(new, id=1, name="Docs")]
-            }}
+            {
+                _head_runs_key(new["head_sha"]): {
+                    "workflow_runs": [
+                        _held(new),
+                        dict(new, id=1, name="Docs"),
+                    ]
+                }
+            }
         )
         r = subprocess.run(
             [
@@ -596,19 +684,21 @@ class GateAndApproval(FakeGh):
         self.assertEqual(r.stdout.splitlines(), [f"approval {new['id']} CI"])
 
     def test_a_held_head_is_reported_once_and_never_green(self) -> None:
-        """Sabotage: drop the `held` condition before the verdict."""
+        """Three polls, one report. Sabotage: drop the `held` condition, or
+        the de-duplication."""
         r = self.watch(
             held=True,
             gate="",
+            polls=3,
             checks=[{"name": "CI image", "bucket": "pass"}],
         )
         self.assertNotIn("settled green", r.stdout)
-        self.assertIn("waiting for approval", r.stdout)
+        self.assertEqual(r.stdout.count("waiting for approval"), 1, r.stdout)
+        self.assertEqual(r.stdout.count(WAITING), 3, r.stdout)
         self.assertIn(
             f"https://github.com/{REPO}/actions/runs/{NEW_1809['id']}",
             r.stdout,
         )
-        self.assertIn(WAITING, r.stdout)
 
 
 if __name__ == "__main__":

@@ -56,9 +56,11 @@
 # that touches the CI image's inputs adds four quick `CI image` checks, and
 # they settled green while the CI run had not started: "every check settled"
 # was about the checks that happened to exist. So GATE names the check that
-# must be AMONG them before the watch says green (`make pr-watch` passes
-# PR_WATCH_GATE, by default the ruleset's CI_CHECK_NAME); empty requires
-# none, as before.
+# must have PASSED before the watch says green -- present and pending,
+# cancelled or skipped is not enough (`make pr-watch` passes PR_WATCH_GATE,
+# by default the ruleset's CI_CHECK_NAME; GATE= on make's command line is
+# overridden by it). Empty requires none, as before. A gate that never
+# passes ends in the timeout, which then names the gate and its last state.
 #
 # A sixth: a head whose `pull_request` run is waiting for approval. A head
 # pushed with GITHUB_TOKEN gets a run that sits at `action_required` (#94)
@@ -244,11 +246,19 @@ report_action_required() {
   echo "  or push the head again as a person or the repin App."
 }
 
-# gate_present NAMES -- is GATE among NAMES (one check name a line)? With
-# GATE empty nothing is required, so it is always present.
-gate_present() {
-  [ -z "${GATE:-}" ] && return 0
-  grep -Fxq -- "$GATE" <<<"$1"
+# gate_state CHECKS -- the GATE check's bucket, from CHECKS ("<bucket> <name>"
+# a line, as one `--json name,bucket` read gives them): `pass`, `pending`,
+# `fail`, `cancel`, `skipping`, or `absent`. The name is compared whole and
+# as a string, never as a pattern. Only `pass` is green: a cancelled or
+# skipped gate is neither pending nor failing, and read by name alone it
+# was "settled green". Several checks of the name are as good as the worst.
+gate_state() {
+  local bucket name state=absent
+  while read -r bucket name; do
+    [ "$name" = "$GATE" ] || continue
+    case "$state" in absent | pass) state="$bucket" ;; esac
+  done <<<"$1"
+  echo "$state"
 }
 
 # Sourced (the tests do), the functions above are all there is.
@@ -281,11 +291,17 @@ command -v "${GH:-gh}" >/dev/null || { echo "::error:: gh not on PATH"; exit 2; 
 GH_ERR=$(mktemp)
 trap 'rm -f "$GH_ERR"' EXIT
 
-echo "pr-watch: $REPO #$PR  (advisory: $ADVISORY)"
+echo "pr-watch: $REPO #$PR  (advisory: $ADVISORY; gate: ${GATE:-none})"
+gate_is=""   # the gate's last state while it held the verdict, for the timeout
 
 while :; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "::error:: timed out after ${TIMEOUT_MIN}m — checks never settled"
+    if [ -n "$gate_is" ]; then
+      echo "::error:: timed out after ${TIMEOUT_MIN}m waiting for the gate" \
+           "'$GATE' (last seen: $gate_is)"
+    else
+      echo "::error:: timed out after ${TIMEOUT_MIN}m — checks never settled"
+    fi
     exit 2
   fi
 
@@ -377,13 +393,17 @@ while :; do
     sleep "$INTERVAL"; continue
   fi
 
-  # The required gate must be one of the settled checks (#324). Read only
+  # The required gate must have PASSED (#324): its own bucket, read with its
+  # name in one call, so a gate created between the pending count above and
+  # this read is `pending` here, not missing from a name list. Read only
   # when one is required, so a watch without GATE makes the reads it did.
   if [ -n "${GATE:-}" ]; then
-    names=$(q pr checks "$PR" -R "$REPO" --json name --jq '.[].name') \
+    checks=$(q pr checks "$PR" -R "$REPO" --json name,bucket \
+             --jq '.[] | "\(.bucket) \(.name)"') \
       || { gh_failed $? "read the checks"; continue; }
-    if ! gate_present "$names"; then
-      say "${n} checks settled, but '$GATE' has not reported on ${sha:0:9} yet — waiting (not green)"
+    gate_is=$(gate_state "$checks")
+    if [ "$gate_is" != pass ]; then
+      say "${n} checks settled, but the gate '$GATE' is $gate_is on ${sha:0:9} — waiting (not green)"
       sleep "$INTERVAL"; continue
     fi
   fi

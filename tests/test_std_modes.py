@@ -828,7 +828,16 @@ class AdopterModes(unittest.TestCase):
         # later (here from the `cat` that prints the messages, which runs
         # after the disarm) would kill a finished update with 143.
         self.need_an_index_edit()
-        cat = self.shim_dir("cat", "kill -TERM $PPID; sleep 0.3", True)
+        # Once only: standard.mk changed, so the recipe re-runs in a fresh
+        # make, and that second pass has no index edit, takes no lock and so
+        # has no disarm; a TERM there is an ordinary signal.
+        once = (self.tmp / "signalled").as_posix()
+        cat = self.shim_dir(
+            "cat",
+            f'[ -e "{once}" ] || {{ : > "{once}"; kill -TERM $PPID; '
+            "sleep 0.3; }",
+            True,
+        )
         r = self.make("standard-update", cat)
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)

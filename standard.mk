@@ -133,6 +133,11 @@ _std_mode = want=-; \
     if [ "$$grc" = 0 ]; then \
         have=-; \
         case "$$(git ls-files -s -- "$$f")" in 100755*) have=x ;; esac; \
+        : "An intent-to-add entry (git add -N) holds the EMPTY blob, so a"; \
+        : "mode change would stage a 0-byte file: treat it as untracked."; \
+        if [ -n "$$(git diff --name-only --diff-filter=A -- "$$f")" ]; then \
+            have=?; \
+        fi; \
     elif [ "$$grc" != 1 ]; then \
         echo "ERROR: git ls-files failed on $$f (exit $$grc), so its mode"; \
         echo "  cannot be read: $$gerr"; \
@@ -2834,7 +2839,13 @@ standard-update: ## Re-fetch every vendored file from canonical
 	        mode=100644; [ "$$want" = x ] && mode=100755; \
 	        oid=$$(git ls-files -s -- "$$f" | cut -d' ' -f2); \
 	        path=$$(git ls-files --full-name -- "$$f"); \
+	        sw=$$(git ls-files -t -- "$$f" | cut -c1); \
 	        git update-index --cacheinfo "$$mode,$$oid,$$path" || exit 1; \
+	        : "--cacheinfo rewrites the whole entry and drops skip-worktree,"; \
+	        : "which --chmod kept (#299): put it back."; \
+	        if [ "$$sw" = S ]; then \
+	            git update-index --skip-worktree -- "$$f" || exit 1; \
+	        fi; \
 	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
 	    fi; \
 	done; \
@@ -2851,7 +2862,7 @@ standard-check: ## Verify every vendored file matches canonical
 	    echo "  pass; unset it only if you mean it."; \
 	    exit 0; \
 	fi; \
-	n=0; fail=0; untracked=0; \
+	n=0; fail=0; untracked=0; skipped=; \
 	for f in $(STANDARD_FILE) $(VENDORED_FILES); do \
 	    $(_std_vendor_src); \
 	    if [ ! -f "$$f" ]; then \
@@ -2884,7 +2895,8 @@ standard-check: ## Verify every vendored file matches canonical
 	    fi; \
 	    rm -f "$$tmp"; \
 	    $(_std_mode); \
-	    if [ "$$have" = '?' ]; then untracked=$$((untracked + 1)); \
+	    if [ "$$have" = '?' ]; then \
+	        untracked=$$((untracked + 1)); skipped="$$skipped $$f"; \
 	    elif [ "$$want" != "$$have" ]; then \
 	        if [ "$$want" = x ]; then \
 	            echo "ERROR: $$f starts with #! but is not executable."; \
@@ -2906,10 +2918,12 @@ standard-check: ## Verify every vendored file matches canonical
 	    echo "ERROR: standard-check compared 0 files — it did not run."; \
 	    exit 1; \
 	fi; \
-	echo "standard-check: $$n vendored file(s) match canonical"; \
+	echo "standard-check: $$n vendored file(s) match canonical (content)"; \
 	if [ "$$untracked" -gt 0 ]; then \
-	    echo "  mode NOT checked on $$untracked untracked file(s): git add them,"; \
-	    echo "  or the executable bit is never compared (#296)."; \
+	    echo "  mode compared on $$((n - untracked)) of $$n; NOT checked on"; \
+	    echo "  $$untracked untracked or intent-to-add file(s):$$skipped"; \
+	    echo "  git add them (not -N), or their executable bit is never"; \
+	    echo "  compared (#296)."; \
 	fi
 
 # Help completeness, both directions: every listed target carries a

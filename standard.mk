@@ -114,8 +114,9 @@ _std_vendor_src = case "x$$f" in \
 # The executable bit of vendored file $f, derived from its CONTENT: set when
 # the file starts with `#!`, clear otherwise. The fetch is an HTTP GET from
 # Pages, which carries no file modes, so content is the one thing both ends
-# hold. Sets `want` (what the content says) and `have` (what the repo holds),
-# `x` or `-`. `have` is read from the git index, because a Windows checkout
+# hold. mirror.yml's "Set modes from content" step repeats the `#!` rule;
+# change both. Sets `want` (what the content says) and `have` (what the repo
+# holds), `x` or `-`. `have` is read from the git index, because a Windows checkout
 # may run with core.fileMode=false and the filesystem then says nothing true
 # about the mode. An UNTRACKED file has no index entry, and its filesystem
 # bit cannot be trusted either: on an all-executable mount (WSL on /mnt/c,

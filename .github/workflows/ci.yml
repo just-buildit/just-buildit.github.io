@@ -1575,8 +1575,12 @@ jobs:
             *"version 3.2."*) ;;
             *) echo "::error::expected bash 3.2 as /bin/sh"; exit 1 ;;
           esac
-          PATH="/usr/bin:/bin:$PATH" make --version | head -1
-          PATH="/usr/bin:/bin:$PATH" python3 tests/test_std_behind.py
+          export PATH="/usr/bin:/bin:$PATH"
+          case "$(make --version)" in
+            "GNU Make 3.81"*) ;;
+            *) echo "::error::expected GNU Make 3.81 as make"; exit 1 ;;
+          esac
+          python3 tests/test_std_behind.py
 
   ci-passed:
     name: CI passed

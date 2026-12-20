@@ -9,10 +9,15 @@
     Runs these steps in order, and every one is safe to re-run:
 
       deps     winget packages: a baseline toolchain (CMake, Git, PowerShell
-               7, gh, age, and Visual Studio Build Tools with the C++
-               workload and clang-cl), then the [GROUP.winget] tables of
-               any bootstrap.toml in the current directory
-               (install-deps.ps1).
+               7, gh, age, GNU make, and Visual Studio Build Tools with the
+               C++ workload and clang-cl); then a `python3` that RUNS (see
+               Install-JbPython3: Python itself only when none is here);
+               then the [GROUP.winget] tables of any bootstrap.toml
+               in the current directory (install-deps.ps1). A package winget
+               linked as a SYMBOLIC link (make) has its own directory put
+               first on the user Path: Windows refuses to follow that link
+               in a non-interactive session, so over ssh `make` failed with
+               "untrusted mount point" while hard-linked uv ran.
       folders  Documents, Desktop, Pictures, Music and Videos back from
                OneDrive to the local profile (windows-folders.ps1).
       ssh      An ed25519 key named after this machine, unless a key is
@@ -132,11 +137,17 @@ $PwshVersion = '7.6.6'
 # [baseline.winget] table (a test holds it to that).
 $BaselineToml = @'
 [baseline.winget]
-packages = ["Kitware.CMake", "Git.Git", "Microsoft.PowerShell", "GitHub.cli", "Microsoft.VisualStudio.BuildTools", "FiloSottile.age"]
+packages = ["Kitware.CMake", "Git.Git", "Microsoft.PowerShell", "GitHub.cli", "Microsoft.VisualStudio.BuildTools", "FiloSottile.age", "ezwinports.make"]
 
 [baseline.winget."Microsoft.VisualStudio.BuildTools"]
 vs_requires = ["Microsoft.VisualStudio.Workload.VCTools", "Microsoft.VisualStudio.Component.VC.Llvm.Clang"]
 '@
+
+# The winget id the deps step installs when no working Python answers:
+# python.org's installer, the one the Sparks run. It ships python.exe but no
+# python3.exe; Install-JbPython3 adds that (it was added by hand on
+# omni-spark, 2026-12-19, before this did it).
+$PythonWingetId = 'Python.Python.3.14'
 
 $script:Results = New-Object System.Collections.Generic.List[string]
 
@@ -219,6 +230,12 @@ function Invoke-DepsStep {
         Add-Result 'deps:    failed (baseline toolchain; see above)'
         return
     }
+    Add-JbWingetSymlinkDir
+    $py = Install-JbPython3
+    if ($py) {
+        Add-Result "deps:    failed ($py)"
+        return
+    }
     if (Test-Path -LiteralPath 'bootstrap.toml' -PathType Leaf) {
         Write-Info "installing the packages of $((Get-Location).Path)\bootstrap.toml"
         $r = Invoke-Child -Script $installer -Arguments (@('-File', 'bootstrap.toml') + $flags)
@@ -230,6 +247,144 @@ function Invoke-DepsStep {
         }
     }
     Add-Result 'deps:    ok'
+}
+
+function Invoke-JbPython {
+    <#
+    .SYNOPSIS
+        Run one Python command; its output and exit code. $null when the
+        command does not resolve.
+
+        Always with -c: the Microsoft Store's python.exe/python3.exe
+        aliases in WindowsApps resolve, and with no arguments open the
+        Store; given -c they exit 9009 with "Python was not found"
+        (measured). A Store-INSTALLED Python's alias in the same directory
+        runs, so where a command lives decides nothing: only running it does.
+    #>
+    param([string[]]$Command, [string]$Code)
+    $cmd = Get-Command $Command[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) { return $null }
+    $rest = @($Command | Select-Object -Skip 1)
+    $out = & $cmd.Source @rest -c $Code 2>$null
+    [pscustomobject]@{ Code = $LASTEXITCODE; Out = ("$out").Trim() }
+}
+
+function Test-JbPython3 {
+    # "python3 -> <version>" when `python3` runs, else $null.
+    $r = Invoke-JbPython -Command 'python3' -Code 'import sys; print(sys.version.split()[0])'
+    if ($r -and $r.Code -eq 0 -and $r.Out -match '^\d+\.\d+') { return "python3 -> $($r.Out)" }
+    $null
+}
+
+function Get-JbPythonExe {
+    # The python.exe of the first Python that runs (python, then py -3), or
+    # of the newest python.org install the registry names; $null when none.
+    foreach ($c in @(@('python'), @('py', '-3'))) {
+        $r = Invoke-JbPython -Command $c -Code 'import sys; print(sys.executable)'
+        if ($r -and $r.Code -eq 0 -and $r.Out -and (Test-Path -LiteralPath $r.Out)) { return $r.Out }
+    }
+    $core = 'HKCU:\Software\Python\PythonCore'
+    if (Test-Path $core) {
+        foreach ($k in @(Get-ChildItem $core | Sort-Object { [version]($_.PSChildName -replace '[^\d.].*$', '') } -Descending)) {
+            $ip = Join-Path $k.PSPath 'InstallPath'
+            if (-not (Test-Path $ip)) { continue }
+            $exe = Join-Path ((Get-ItemProperty $ip).'(default)') 'python.exe'
+            if (Test-Path -LiteralPath $exe) { return $exe }
+        }
+    }
+    $null
+}
+
+function Install-JbPython3 {
+    <#
+    .SYNOPSIS
+        Make `python3` run: what standard.mk calls by default (its
+        STD_PYTHON), and what the Store's alias answers on a fresh box.
+        Returns $null when it runs (or would, under -DryRun), else why not.
+
+    .DESCRIPTION
+        1. `python3` already runs: nothing to do.
+        2. No Python runs at all: install $PythonWingetId with winget.
+        3. python.org's installer ships python.exe and no python3.exe, so
+           hard-link one beside it (a hard link: Windows refuses a symbolic
+           one over ssh, see Add-JbWingetSymlinkDir).
+        4. Put that directory first on the user Path (update-path.ps1
+           -Front) and this process's PATH, ahead of WindowsApps, whose
+           python3.exe is the Store alias.
+        Then `python3` must run, or this says why not.
+    #>
+    $have = Test-JbPython3
+    if ($have) { Write-Info "python: $have"; return $null }
+    $exe = Get-JbPythonExe
+    if (-not $exe) {
+        $winget = Get-JbWinget
+        if (-not $winget) { return 'python3 does not run, no Python is installed, and winget is not available' }
+        $line = "$winget install --id $PythonWingetId $((Get-JbWingetFlag) -join ' ')"
+        if ($DryRun) {
+            Write-Info "python3 does not run and no Python is installed; would run: $line"
+            Write-Info 'would then add python3.exe beside its python.exe and put that directory first on the user Path'
+            return $null
+        }
+        Write-Info "no Python runs: installing $PythonWingetId"
+        $before = @(Get-JbRegistryPathEntry)
+        & $winget install --id $PythonWingetId @(Get-JbWingetFlag) | Out-Host
+        # The installer writes the user Path, which this process predates.
+        Add-JbNewPathEntry -Before $before
+        $exe = Get-JbPythonExe
+        if (-not $exe) { return "winget ran, but no Python runs ($PythonWingetId)" }
+    }
+    $dir = Split-Path -Parent $exe
+    $p3 = Join-Path $dir 'python3.exe'
+    if ($DryRun) {
+        if (-not (Test-Path -LiteralPath $p3)) { Write-Info "would hard-link $p3 to $exe" }
+        Write-Info "would put $dir first on the user Path"
+        return $null
+    }
+    if (-not (Test-Path -LiteralPath $p3)) {
+        New-Item -ItemType HardLink -Path $p3 -Target $exe | Out-Null
+        Write-Info "python3: hard-linked $p3 to python.exe"
+    }
+    $r = Invoke-Child -Script (Join-Path $PSScriptRoot 'update-path.ps1') -Arguments @('-Dir', $dir, '-Front')
+    if ($r.Code -ne 0) { return "update-path could not put $dir first" }
+    $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $dir.TrimEnd('\') })
+    $env:PATH = (@($dir) + $rest) -join ';'
+    $have = Test-JbPython3
+    if (-not $have) { return "python3 still does not run after putting $dir first" }
+    Write-Info "python: $have"
+    $null
+}
+
+function Add-JbWingetSymlinkDir {
+    <#
+    .SYNOPSIS
+        For each SYMBOLIC link in winget's Links directory, put the
+        directory it points into first on the user Path (update-path.ps1
+        -Front) and on this process's PATH.
+
+        winget links most portable packages as hard links (uv, age), and
+        some as symbolic links (ezwinports.make). A process in a
+        non-interactive session -- an ssh login -- is refused the symbolic
+        one: "The path cannot be traversed because it contains an untrusted
+        mount point" (measured on Windows 11 ARM64 over ssh, 2026-12-20),
+        while the hard-linked uv runs. The package's own directory, ahead
+        of Links, is found first and needs no link at all.
+    #>
+    $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
+    if (-not (Test-Path -LiteralPath $links)) { return }
+    $dirs = @(Get-ChildItem -LiteralPath $links -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LinkType -eq 'SymbolicLink' -and $_.Target } |
+        ForEach-Object { Split-Path -Parent ([string]@($_.Target)[0]) } | Select-Object -Unique)
+    $up = Join-Path $PSScriptRoot 'update-path.ps1'
+    foreach ($d in $dirs) {
+        $flags = @('-Dir', $d, '-Front')
+        if ($DryRun) { $flags += '-DryRun' }
+        $r = Invoke-Child -Script $up -Arguments $flags
+        if ($r.Code -ne 0) { Write-Warn "update-path could not put $d first"; continue }
+        if (-not $DryRun) {
+            $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $d.TrimEnd('\') })
+            $env:PATH = (@($d) + $rest) -join ';'
+        }
+    }
 }
 
 function Invoke-FoldersStep {

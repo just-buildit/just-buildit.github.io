@@ -23,6 +23,14 @@
 .PARAMETER Dir
     The directory to put on PATH. Default: ~/.local/bin.
 
+.PARAMETER Front
+    Put the directory FIRST on the user Path, moving it there when it is
+    already further down, so it wins over every other user entry. For a
+    directory that must shadow another one, such as a winget package's own
+    directory ahead of winget's Links, whose symbolic links Windows refuses
+    to follow in a non-interactive (ssh) session. Without it the directory
+    is appended, and an entry already present anywhere is left alone.
+
 .PARAMETER DryRun
     Say what would be done; change nothing.
 
@@ -37,10 +45,14 @@
 
 .EXAMPLE
     jbx update-path -DryRun
+
+.EXAMPLE
+    jbx update-path -Dir C:/Tools/make/bin -Front
 #>
 [CmdletBinding()]
 param(
     [string]$Dir = (Join-Path $HOME '.local\bin'),
+    [switch]$Front,
     [switch]$DryRun
 )
 
@@ -53,9 +65,15 @@ function Write-JbUserPath {
     <#
     .SYNOPSIS
         Add Dir to the registry user Path once; returns 'present' or 'added'
-        ('would add' under -DryRun).
+        ('would add' under -DryRun). With -AtFront it must be the FIRST
+        entry: 'present' only when it already is; otherwise every entry
+        that expands to it is dropped and it is put first ('moved' when one
+        was there, 'added' when none; 'would move'/'would add' to preview).
     #>
-    param([Parameter(Mandatory)][string]$Want, [Parameter(Mandatory)][string]$KeyPath, [switch]$Preview)
+    param(
+        [Parameter(Mandatory)][string]$Want, [Parameter(Mandatory)][string]$KeyPath,
+        [switch]$Preview, [switch]$AtFront
+    )
     $want = $Want.TrimEnd('\')
     if (-not (Test-Path -LiteralPath $KeyPath)) {
         if ($Preview) { return 'would add' }
@@ -65,10 +83,19 @@ function Write-JbUserPath {
     $raw = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $kind = 'ExpandString'
     if ($k.GetValueNames() -contains 'Path') { $kind = [string]$k.GetValueKind('Path') }
-    foreach ($e in ($raw -split ';')) {
-        $x = [Environment]::ExpandEnvironmentVariables($e).TrimEnd('\')
-        if ($x -and $x -eq $want) { return 'present' }
+    $entries = @($raw -split ';' | Where-Object { $_ })
+    $same = { param($e) [Environment]::ExpandEnvironmentVariables($e).TrimEnd('\') -eq $want }
+    $found = @($entries | Where-Object { & $same $_ })
+    if ($AtFront) {
+        if ($entries.Count -and (& $same $entries[0])) { return 'present' }
+        if ($Preview) { if ($found.Count) { return 'would move' } else { return 'would add' } }
+        # Every other entry keeps its order and its unexpanded %VARS%.
+        $rest = @($entries | Where-Object { -not (& $same $_) })
+        $new = (@($want) + $rest) -join ';'
+        New-ItemProperty -LiteralPath $KeyPath -Name Path -Value $new -PropertyType $kind -Force | Out-Null
+        if ($found.Count) { return 'moved' } else { return 'added' }
     }
+    if ($found.Count) { return 'present' }
     if ($Preview) { return 'would add' }
     $old = $raw.TrimEnd(';')
     $new = if ($old) { $old + ';' + $want } else { $want }
@@ -89,13 +116,21 @@ function Send-JbEnvironmentChange {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $key = if ($env:JB_WIN_ENV_KEY) { $env:JB_WIN_ENV_KEY } else { 'HKCU:\Environment' }
-$result = Write-JbUserPath -Want $Dir -KeyPath $key -Preview:$DryRun
+$result = Write-JbUserPath -Want $Dir -KeyPath $key -Preview:$DryRun -AtFront:$Front
 switch ($result) {
-    'present' { Write-JbSay "Windows user Path: already has $Dir -- unchanged" }
-    'would add' { Write-JbSay "Windows user Path: would append $Dir (dry run)" }
-    'added' {
+    'present' {
+        if ($Front) { Write-JbSay "Windows user Path: $Dir is already first -- unchanged" }
+        else { Write-JbSay "Windows user Path: already has $Dir -- unchanged" }
+    }
+    'would add' {
+        if ($Front) { Write-JbSay "Windows user Path: would put $Dir first (dry run)" }
+        else { Write-JbSay "Windows user Path: would append $Dir (dry run)" }
+    }
+    'would move' { Write-JbSay "Windows user Path: would move $Dir first (dry run)" }
+    { $_ -in 'added', 'moved' } {
         if (-not $env:JB_WIN_ENV_KEY) { Send-JbEnvironmentChange }
-        Write-JbSay "Windows user Path: appended $Dir (new windows see it)"
+        $verb = @{ added = $(if ($Front) { 'put first' } else { 'appended' }); moved = 'moved first' }[$_]
+        Write-JbSay "Windows user Path: $verb $Dir (new windows see it)"
     }
 }
 

@@ -40,6 +40,23 @@ WATCH = ROOT / "scripts" / "release-watch.sh"
 WORD = re.compile(r"\bpython3\b")
 
 
+def posix_bash() -> "str | None":
+    """The first bash on PATH that is not one of WSL's launchers.
+
+    On Windows, System32 and the Store's WindowsApps both hold a
+    ``bash.exe`` that starts WSL, which runs the line in another system
+    with none of this environment. Measured on Windows 11 ARM64: with
+    WindowsApps first on PATH (as on a winget box, #327) a bare
+    ``which("bash")`` is WSL's, and every word read back was empty.
+    """
+    dirs = [
+        d
+        for d in os.environ.get("PATH", "").split(os.pathsep)
+        if not re.search(r"(?i)[\\/](system32|windowsapps)[\\/]?$", d)
+    ]
+    return shutil.which("bash", path=os.pathsep.join(dirs))
+
+
 def uncommented(path: pathlib.Path) -> "list[tuple[int, str]]":
     """``(line number, line)`` for each line that is not a comment.
 
@@ -220,7 +237,7 @@ class ThroughTheStub(unittest.TestCase):
         self.assertEqual(out, f"exit 0\n{self.stub} -3\n")
 
 
-@unittest.skipUnless(shutil.which("bash"), "needs bash")
+@unittest.skipUnless(posix_bash(), "needs a POSIX bash")
 class ReleaseWatch(unittest.TestCase):
     """release-watch.sh's own interpreter line, executed."""
 
@@ -234,10 +251,10 @@ class ReleaseWatch(unittest.TestCase):
         if value is not None:
             env["STD_PYTHON"] = value
         out = subprocess.run(
-            # which(), not a bare "bash": Windows looks in System32 before
-            # PATH, and System32's bash.exe is WSL's, which drops the env.
+            # Not a bare "bash": Windows looks in System32 before PATH, and
+            # both System32's and WindowsApps' bash.exe start WSL.
             [
-                str(shutil.which("bash")),
+                str(posix_bash()),
                 "-c",
                 line + '\nprintf "%s\\n" "${STD_PY[@]}"',
             ],

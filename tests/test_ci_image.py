@@ -665,9 +665,8 @@ class TestPerBaseSourceHash(_Tree):
 
 #: Two image groups with tables between them that neither reads, after a
 #: [project] table, whose last line is the comment about dev when it is read
-#: the old way. The
-#: packager's is followed by another group's, so that a comment about the
-#: next table would land in it under the old reading.
+#: the old way. The packager's is followed by another group's, so that a
+#: comment about the next table would land in it under the old reading.
 BOOT_330 = (
     "# the file's own note\n\n"
     "# about project\n[project]\nversion = '1'\n\n"
@@ -834,6 +833,99 @@ class TestMigrateTheOldReading(_PackagerTree):
         self.assertNotIn("CI_IMAGE_SOURCE_HASH", new)
         self.assertEqual({k for k in values if values[k] != new[k]},
                          {"CI_PACKAGER_SOURCE_HASH"})
+
+
+class TestTheReVendorMigrates(_PackagerTree):
+    """#330: the re-vendor PR migrates an adopter's pin, so the newer script
+    does not turn it red. The shell function is read out of
+    notify-adopters.yml and run against real make in an adopter shaped like
+    doppler, holding a pin the script at a0b3ac4 wrote. Sabotage: drop the
+    migrate call, and the old pin stays and check refuses it here."""
+
+    FANOUT = ROOT / ".github" / "workflows" / "notify-adopters.yml"
+    MAKEFILE = (
+        "HAS_CI_IMAGE := 1\n"
+        "HAS_PACKAGER_IMAGE := 1\n"
+        "CI_IMAGE_REPO := ghcr.io/example/ci\n"
+        f"CI_IMAGE_BASES := {BASES}\n"
+        "CI_IMAGE_GROUPS := dev\n"
+        "PACKAGER_IMAGE_REPO := ghcr.io/example/pkg\n"
+        f"PACKAGER_IMAGE_BASE_AMD64 := {PACKAGER_ON['PACKAGER_BASE_AMD64']}\n"
+        f"PACKAGER_IMAGE_BASE_ARM64 := {PACKAGER_ON['PACKAGER_BASE_ARM64']}\n"
+        "PACKAGER_GROUPS := packager\n"
+        "TEST_CMD := true\n"
+        "TEST_FAST_CMD := true\n"
+        "CLEAN_CMD := true\n"
+        "include standard.mk\n"
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / "scripts").mkdir()
+        shutil.copy(SCRIPT, self.root / "scripts" / "ci-image.py")
+        shutil.copy(ROOT / "standard.mk", self.root / "standard.mk")
+        (self.root / "Makefile").write_text(self.MAKEFILE)
+        (self.root / "bootstrap.toml").write_text(BOOT_330)
+        self.pin = self.root / ".github" / "ci-images.env"
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("CI_IMAGE_", "PACKAGER_"))}
+
+    def function(self) -> str:
+        m = re.search(r"(?ms)^( *)migrate_pin\(\) \{\n.*?^\1\}$",
+                      self.FANOUT.read_text())
+        self.assertIsNotNone(m, "notify-adopters.yml defines no migrate_pin")
+        assert m is not None
+        return m.group(0)
+
+    def migrate_pin(self) -> subprocess.CompletedProcess:
+        """The function as the fan-out calls it, from the clone's parent."""
+        return subprocess.run(
+            ["bash", "-c", f"set -euo pipefail\n{self.function()}\n"
+                           'migrate_pin "$1"', "-", self.root.name],
+            cwd=self.root.parent, capture_output=True, text=True,
+            env=self.env)
+
+    def make(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["make", "-s", *args], cwd=self.root,
+                              capture_output=True, text=True, env=self.env)
+
+    def old_pin(self, **moved: str) -> None:
+        r = self.pin_on({**PACKAGER_GOOD, **TestMigrateTheOldReading.OLD,
+                         **moved})
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_fan_out_commits_what_it_migrated(self):
+        text = self.FANOUT.read_text()
+        call = text.index('vfiles="$vfiles $(migrate_pin work)"')
+        self.assertLess(text.index("vfiles=$(cd work && make -s"), call)
+        self.assertLess(call, text.index("git status --porcelain -- $vfiles"))
+
+    def test_an_old_pin_is_migrated_and_passes(self):
+        self.old_pin()
+        self.assertNotEqual(self.make("ci-image-check").returncode, 0,
+                            "the fixture's pin is not an old one")
+        r = self.migrate_pin()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), ".github/ci-images.env")
+        self.assertEqual(r.stderr, "")
+        c = self.make("ci-image-check")
+        self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+    def test_a_pin_that_owes_a_rebuild_is_left_and_named(self):
+        self.old_pin(CI_IMAGE_SOURCE_HASH_2404="9" * 64)
+        before = self.pin.read_text()
+        r = self.migrate_pin()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), ".github/ci-images.env")
+        self.assertIn("::warning::ci-image-migrate refused", r.stderr)
+        self.assertEqual(self.pin.read_text(), before)
+
+    def test_an_adopter_without_images_adds_nothing(self):
+        (self.root / "Makefile").write_text(
+            "TEST_CMD := true\nTEST_FAST_CMD := true\nCLEAN_CMD := true\n"
+            "include standard.mk\n")
+        r = self.migrate_pin()
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
 
 class TestThePackagerDockerfile(unittest.TestCase):

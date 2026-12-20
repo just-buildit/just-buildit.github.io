@@ -247,8 +247,10 @@ jobs:
                    "chore: re-vendor from canonical $SHA" \
                    "" \
                    "Opened automatically: canonical published a newer version." \
-                   "Until this merges, standard-check passes and says this" \
-                   "repo is behind, so it can wait for a release to finish." \
+                   "This can wait for a release to finish: standard-check" \
+                   "passes a repo that is only behind (one still on a copy" \
+                   "older than just-buildit.github.io#329 fails until this" \
+                   "merges)." \
                    "" \
                    "make standard-update, not an edit -- vendored files are" \
                    "verbatim and the drift gate fails make lint on any" \

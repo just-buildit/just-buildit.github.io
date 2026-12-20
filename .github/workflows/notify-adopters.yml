@@ -220,6 +220,28 @@ jobs:
               echo "::warning::standard-files printed nothing in $slug"
               failed=$((failed+1)); echo "::endgroup::"; continue
             fi
+            # A newer ci-image.py can read the image sources differently
+            # from the one that wrote the pin (#330), and its ci-image-check,
+            # in make lint, then refuses that pin until `make
+            # ci-image-migrate` rewrites it. Left to a human, every adopter
+            # with CI images got a red re-vendor PR. So migrate here, in the
+            # adopter's own checkout, with the script just vendored.
+            # migrate refuses a pin the tree was not built from and writes
+            # nothing, so a pin that owes a real rebuild still shows red.
+            # Prints the pin's path when the adopter builds CI images: it
+            # joins the files this PR may commit.
+            migrate_pin() {
+              # ci-image-env exists only under HAS_CI_IMAGE: no pin to move.
+              ( cd "$1" && make -s ci-image-env ) >/dev/null 2>&1 || return 0
+              if ! ( cd "$1" && make -s ci-image-migrate ) >/dev/null 2>&1
+              then
+                echo "::warning::ci-image-migrate refused in $1:" \
+                     "its pin owes a rebuild" >&2
+              fi
+              echo .github/ci-images.env
+            }
+            vfiles="$vfiles $(migrate_pin work)"
+
             # shellcheck disable=SC2086 # one path per word, by construction
             if [ -z "$(cd work && git status --porcelain -- $vfiles)" ]; then
               echo "already current"; clean=$((clean+1))
@@ -254,7 +276,10 @@ jobs:
                    "" \
                    "make standard-update, not an edit -- vendored files are" \
                    "verbatim and the drift gate fails make lint on any" \
-                   "edit." \
+                   "edit. Where the repo builds CI images, also make" \
+                   "ci-image-migrate, which rewrites the pin's hashes for" \
+                   "the vendored script and refuses a pin that owes a" \
+                   "rebuild (just-buildit.github.io#330)." \
                    "" \
                    "Canonical commit: $SHA")
                  # add -A, then commit: `commit -a` stages TRACKED files only,

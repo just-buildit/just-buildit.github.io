@@ -37,8 +37,8 @@ curl -fsSL -o standard.mk https://just-buildit.github.io/standard.mk
     no second line to remember, and no way to forget it.
 
 **Always fetch canonical; never copy another repo's `standard.mk`.** A sibling
-may be behind, and adopting a stale copy is the one way to end up with the
-drift gate switched off while everything still reports green.
+may be behind, and an old enough copy has a drift gate that is switched off
+while everything still reports green.
 
 ### Every day
 
@@ -149,12 +149,12 @@ repo. The mirror workflow only touches `get-just-*.sh` files.
 of its adopters — it has no `Makefile`, so it consumes nothing it also
 defines. Every adopter vendors a byte-identical copy and gates on the
 difference (`make lint` runs a `standard-check` that fetches this file and
-fails on any drift, and fails rather than skips when it cannot reach it).
+fails on any edit, and fails rather than skips when it cannot reach it).
 
-So editing this file changes every repo's `make lint` the moment it deploys.
-The order that follows from that: land the change here, confirm
-<https://just-buildit.github.io/standard.mk> serves it, then re-vendor in
-each adopter. Design RFC: doppler-dsp/doppler#555; plan and success criteria:
+Publishing here does not turn an adopter red. A repo whose vendored files are,
+together, exactly what canonical held at an earlier commit is *behind*:
+`standard-check` passes and names the commit, so a release already under way
+can finish. The automatic re-vendor PR brings it up to date. Design RFC: doppler-dsp/doppler#555; plan and success criteria:
 the just-buildit/.github README.
 
 ## Pages settings

@@ -1558,11 +1558,32 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           python3 tests/test_std_modes.py
 
+  # Adopters run standard-check on macOS, whose /bin/sh is bash 3.2 and whose
+  # make is GNU make 3.81. #329 first put an unopened case pattern inside
+  # $(...), which that bash cannot parse: every check there was red while
+  # every job here was green.
+  std-check-macos:
+    name: standard-check (macOS, bash 3.2)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: standard-check under the system shell and make
+        run: |
+          # A leg that drifted to a newer shell would pass and prove nothing.
+          case "$(/bin/sh --version)" in
+            *"version 3.2."*) ;;
+            *) echo "::error::expected bash 3.2 as /bin/sh"; exit 1 ;;
+          esac
+          PATH="/usr/bin:/bin:$PATH" make --version | head -1
+          PATH="/usr/bin:/bin:$PATH" python3 tests/test_std_behind.py
+
   ci-passed:
     name: CI passed
     needs:
       - standard-mk
       - std-modes-old-git
+      - std-check-macos
       - serving
       - scripts
       - mypy

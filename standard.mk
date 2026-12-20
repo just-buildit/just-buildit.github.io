@@ -111,11 +111,14 @@ STANDARD_REPO ?= $(if $(filter https://just-buildit.github.io/standard.mk,\
 #
 # The x prefix is load-bearing: an empty STANDARD_FILE expands the first
 # pattern to a bare ) and the shell dies on a syntax error. Quoted, so an
-# exact match rather than a glob.
+# exact match rather than a glob. So is the ( that opens each pattern:
+# _std_behind uses this inside $(...), where bash 3.2 (the /bin/sh of every
+# macOS) takes an unopened ) for the end of the substitution, and the whole
+# recipe is then a syntax error.
 _std_vendor_src = case "x$$f" in \
-        "x$(STANDARD_FILE)") u="$(STANDARD_URL)" ;; \
-        x.github/*)          u="$(VENDOR_BASE_URL)github/$${f\#.github/}" ;; \
-        *)                   u="$(VENDOR_BASE_URL)$$f" ;; \
+        ("x$(STANDARD_FILE)") u="$(STANDARD_URL)" ;; \
+        (x.github/*)          u="$(VENDOR_BASE_URL)github/$${f\#.github/}" ;; \
+        (*)                   u="$(VENDOR_BASE_URL)$$f" ;; \
     esac
 
 # The executable bit of vendored file $f, derived from its CONTENT: set when
@@ -2944,27 +2947,36 @@ standard-files: ## Print standard.mk and every vendored file (plumbing)
 # commit for the whole set, not any old version of each file: a mix of two
 # versions was never published together, so nothing ever tested it.
 #
+# A file canonical has since removed or renamed can no longer be fetched, so
+# a failed fetch is looked up the same way.
+#
 # Fails closed: an edit, a mix, a file canonical never held, or a history
 # that cannot be read is the old error. The history is fetched only when
 # something differs, without file contents (--filter=blob:none): the compare
-# is of blob ids. A pre-commit hook runs with GIT_DIR and GIT_INDEX_FILE set,
-# which would point the lookup at the adopter's own repository, so it unsets
-# them, in a subshell of its own.
+# is of blob ids, at the commits that touched a vendored path. A pre-commit
+# hook runs with GIT_DIR and GIT_INDEX_FILE set, which would point the lookup
+# at the adopter's own repository, so it unsets them, in a subshell of its
+# own. GIT_TERMINAL_PROMPT=0 makes a private or misspelled STANDARD_REPO fail
+# instead of waiting for a username nobody sees asked for. dash skips an EXIT
+# trap on a fatal signal, so each signal exits by hand, there and here.
 #
 # _std_behind sets `at` to the newest matching commit, as `<sha> <date>`,
 # or to nothing.
+_std_signals = trap 'exit 129' HUP; trap 'exit 130' INT; \
+    trap 'exit 143' TERM
 _std_behind = at=$$( \
     unset $$(git rev-parse --local-env-vars); \
     h=$$($(_STD_TMPDIR)) || exit 1; trap 'rm -rf "$$h"' EXIT; \
-    git clone -q --bare --filter=blob:none "$(STANDARD_REPO)" "$$h/c" \
-        2>/dev/null || exit 0; \
-    set --; \
+    $(_std_signals); \
+    GIT_TERMINAL_PROMPT=0 git clone -q --bare --filter=blob:none \
+        "$(STANDARD_REPO)" "$$h/c" 2>/dev/null </dev/null || exit 0; \
+    set --; ps=; \
     for f in $$_STD_FILES; do \
-        $(_std_vendor_src); \
+        $(_std_vendor_src); p="$${u\#"$(VENDOR_BASE_URL)"}"; \
         b=$$(git -C "$$h/c" hash-object --stdin < "$$f") || exit 0; \
-        set -- "$$@" "$$b:$${u\#"$(VENDOR_BASE_URL)"}"; \
+        set -- "$$@" "$$b:$$p"; ps="$$ps $$p"; \
     done; \
-    for c in $$(git -C "$$h/c" rev-list HEAD); do \
+    for c in $$(git -C "$$h/c" rev-list HEAD -- $$ps); do \
         for e in "$$@"; do \
             [ "$$(git -C "$$h/c" rev-parse -q --verify "$$c:$${e\#*:}")" \
                 = "$${e%%:*}" ] || continue 2; \
@@ -3088,7 +3100,8 @@ standard-check: ## Verify every vendored file matches canonical
 	    echo "  pass; unset it only if you mean it."; \
 	    exit 0; \
 	fi; \
-	n=0; fail=0; untracked=0; skipped=; asked=; at=; \
+	n=0; fail=0; untracked=0; skipped=; asked=; at=; tmp=; \
+	trap 'rm -f "$$tmp"' EXIT; $(_std_signals); \
 	for f in $$_STD_FILES; do \
 	    $(_std_vendor_src); \
 	    if [ ! -f "$$f" ]; then \
@@ -3098,18 +3111,20 @@ standard-check: ## Verify every vendored file matches canonical
 	        fail=1; continue; \
 	    fi; \
 	    tmp=$$($(_STD_TMP)) || exit 1; \
-	    if ! curl -fsSL "$$u" -o "$$tmp" 2>/dev/null; then \
+	    got=1; curl -fsSL "$$u" -o "$$tmp" 2>/dev/null || got=; \
+	    same=; if [ -n "$$got" ] && cmp -s "$$tmp" "$$f"; then same=1; fi; \
+	    if [ -z "$$same$$asked" ]; then \
+	        asked=1; \
+	        if [ -n "$(STANDARD_REPO)" ]; then $(_std_behind); fi; \
+	    fi; \
+	    if [ -z "$$same$$at$$got" ]; then \
 	        rm -f "$$tmp"; \
 	        echo "ERROR: cannot fetch $$u"; \
 	        echo "  A gate that cannot reach its reference has not passed;"; \
 	        echo "  it has not run. Fix the fetch, do not skip the gate."; \
 	        fail=1; continue; \
 	    fi; \
-	    if ! cmp -s "$$tmp" "$$f" && [ -z "$$asked" ]; then \
-	        asked=1; \
-	        if [ -n "$(STANDARD_REPO)" ]; then $(_std_behind); fi; \
-	    fi; \
-	    if [ -z "$$at" ] && ! cmp -s "$$tmp" "$$f"; then \
+	    if [ -z "$$same$$at" ]; then \
 	        echo "ERROR: $$f differs from $$u"; \
 	        diff -u "$$tmp" "$$f" | head -40; \
 	        rm -f "$$tmp"; \
@@ -3154,8 +3169,9 @@ standard-check: ## Verify every vendored file matches canonical
 	fi; \
 	if [ -n "$$at" ]; then \
 	    echo "standard-check: $$n vendored file(s) match canonical as of"; \
-	    echo "  $$at, unedited but BEHIND the published copy. Not a"; \
-	    echo "  failure: merge the re-vendor PR, or make standard-update."; \
+	    echo "  $$at, unedited but BEHIND the published copy, or"; \
+	    echo "  that could not be fetched. Not a failure: merge the"; \
+	    echo "  re-vendor PR, or make standard-update."; \
 	else \
 	    echo "standard-check: $$n vendored file(s) match canonical (content)"; \
 	fi; \

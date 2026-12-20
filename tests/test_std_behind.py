@@ -20,10 +20,13 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STD = ROOT / "standard.mk"
@@ -179,6 +182,75 @@ class Behind(unittest.TestCase):
         code, out = self.check()
         self.assertNotEqual(code, 0, out)
         self.assertIn("is vendored but missing from this repo", out)
+
+    def test_a_file_canonical_removed_is_behind(self) -> None:
+        # It can no longer be fetched; the history still holds it.
+        at = self.git(self.canon, "rev-parse", "--short", "HEAD")
+        self.git(self.canon, "rm", "-q", "tool.sh")
+        self.git(self.canon, "commit", "-qm", "drop tool.sh")
+        self.assertBehind(self.check(), at)
+
+    def test_an_edit_to_a_removed_file_is_red(self) -> None:
+        self.git(self.canon, "rm", "-q", "tool.sh")
+        self.git(self.canon, "commit", "-qm", "drop tool.sh")
+        self.write(self.app / "tool.sh", "#!/bin/sh\necho mine\n")
+        code, out = self.check()
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("ERROR: cannot fetch", out)
+        self.assertNotIn("BEHIND", out)
+
+    def test_every_case_pattern_is_opened(self) -> None:
+        # bash 3.2 cannot parse `x)` inside $(...). The macOS job runs this
+        # file for real; this names the line on any machine.
+        text = STD.read_text(encoding="utf-8")
+        macro = text.split("_std_vendor_src = case", 1)[1].split("esac")[0]
+        patterns = [ln for ln in macro.splitlines() if ";;" in ln]
+        self.assertEqual(len(patterns), 3)
+        for line in patterns:
+            self.assertTrue(line.lstrip().startswith("("), line)
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_a_signal_during_the_lookup_leaves_nothing(self) -> None:
+        # A git that stops in `clone`, with the temp directory made; then the
+        # signal goes to the whole process group, as a terminal sends it.
+        self.publish("3")
+        real = shutil.which("git")
+        shim = self.tmp / "shim"
+        shim.mkdir()
+        mark = self.tmp / "cloning"
+        fake = shim / "git"
+        fake.write_text(
+            "#!/bin/sh\n"
+            f"[ \"$1\" = clone ] || exec '{real}' \"$@\"\n"
+            'for d; do :; done; mkdir -p "$d"\n'
+            f"echo \"$GIT_TERMINAL_PROMPT\" > '{mark}'\nexec sleep 60\n"
+        )
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items()
+               if k != "MAKEFLAGS" and not k.startswith("GIT_")}
+        env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            with self.subTest(sig=sig.name):
+                mark.unlink(missing_ok=True)
+                tmpdir = self.tmp / sig.name
+                tmpdir.mkdir()
+                p = subprocess.Popen(
+                    ["make", "-s", "-C", str(self.app), "standard-check"],
+                    env={**env, "TMPDIR": str(tmpdir)},
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                self.wait(lambda: mark.exists() and mark.read_text())
+                self.assertEqual(mark.read_text(), "0\n")
+                os.killpg(p.pid, sig)
+                self.assertNotEqual(p.wait(timeout=30), 0)
+                self.wait(lambda: not list(tmpdir.iterdir()))
+
+    def wait(self, done: "Callable[[], object]") -> None:
+        end = time.monotonic() + 30
+        while not done():
+            self.assertLess(time.monotonic(), end, "timed out")
+            time.sleep(0.05)
 
     def test_from_a_git_hook(self) -> None:
         # git runs a hook with these set; the lookup must not follow them

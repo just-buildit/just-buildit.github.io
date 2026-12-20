@@ -149,7 +149,8 @@ repo. The mirror workflow only touches `get-just-*.sh` files.
 of its adopters — it has no `Makefile`, so it consumes nothing it also
 defines. Every adopter vendors a byte-identical copy and gates on the
 difference (`make lint` runs a `standard-check` that fetches this file and
-fails on any edit, and fails rather than skips when it cannot reach it).
+fails on any edit; when it can reach neither this file nor this repo's git
+history, it fails rather than skips).
 
 Publishing here does not turn an adopter red. A repo whose vendored files are,
 together, exactly what canonical held at an earlier commit is *behind*:

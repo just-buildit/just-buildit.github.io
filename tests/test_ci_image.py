@@ -243,8 +243,8 @@ PACKAGER_GOOD = {
 }
 
 
-class TestThePackagerFamily(_Tree):
-    """HAS_PACKAGER_IMAGE: a second image in the same pin, off by default."""
+class _PackagerTree(_Tree):
+    """An adopter with the packager on."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -272,6 +272,10 @@ class TestThePackagerFamily(_Tree):
         r = self.run_on("source-hash", base)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
+
+
+class TestThePackagerFamily(_PackagerTree):
+    """HAS_PACKAGER_IMAGE: a second image in the same pin, off by default."""
 
     def test_a_dev_group_edit_owes_the_packager_nothing(self):
         """Only the packager's own groups feed its hash (one declaration)."""
@@ -657,6 +661,179 @@ class TestPerBaseSourceHash(_Tree):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Repin", r.stderr)
         self.assertEqual((self.root / ".github/ci-images.env").read_text(), before)
+
+
+#: Two image groups with tables between them that neither reads, after a
+#: [project] table, whose last line is the comment about dev when it is read
+#: the old way. The
+#: packager's is followed by another group's, so that a comment about the
+#: next table would land in it under the old reading.
+BOOT_330 = (
+    "# the file's own note\n\n"
+    "# about project\n[project]\nversion = '1'\n\n"
+    "# about dev\n[dev.apt]\npackages = ['jq']\n\n"
+    "# about windows\n[dev.winget]\npackages = ['Git.Git']\n\n"
+    '[dev.winget."Git.Git"]\nvs_requires = ["A.B"]\n\n'
+    "# about the packager\n[packager.dnf]\npackages = ['rpm-build']\n\n"
+    "# about brew\n[dev.brew]\npackages = ['rust']\n"
+)
+
+
+class TestWhatATableIs(_PackagerTree):
+    """#330: a Windows-only edit moves no image's hash. Two rules: a winget
+    table is in no hash, and the comment block directly above a header is
+    that table's, not the one before it."""
+
+    def _moved(self, *edit: str, boot: "str | None" = None) -> "tuple[bool, bool]":
+        """Replace edit[0] by edit[1]; did the base's and the packager's
+        hash move?"""
+        boot = BOOT_330 if boot is None else boot
+        self.assertEqual(boot.count(edit[0]), 1, edit[0])
+        path = self.root / "bootstrap.toml"
+        path.write_text(boot)
+        before = self.source_hash(), self.packager_hash()
+        path.write_text(boot.replace(*edit))
+        after = self.source_hash(), self.packager_hash()
+        return before[0] != after[0], before[1] != after[1]
+
+    def test_a_winget_edit_moves_nothing(self):
+        for edit in (("'Git.Git'", "'Git.Git', 'ezwinports.make'"),
+                     ('"A.B"', '"A.C"'),
+                     ("# about windows", "# more\n# about windows")):
+            with self.subTest(edit=edit):
+                self.assertEqual(self._moved(*edit), (False, False))
+
+    def test_the_packager_does_not_read_winget_either(self):
+        boot = BOOT_330 + "\n[packager.winget]\npackages = ['x.y']\n"
+        self.assertEqual(self._moved("'x.y'", "'x.z'", boot=boot),
+                         (False, False))
+
+    def test_a_linux_edit_still_moves_its_own_image(self):
+        self.assertEqual(self._moved("'jq'", "'yq'"), (True, False))
+        self.assertEqual(self._moved("# about dev", "# on dev"), (True, False))
+        self.assertEqual(self._moved("'rpm-build'", "'rpm'"), (False, True))
+        self.assertEqual(self._moved("# about the", "# on the"), (False, True))
+
+    def test_a_comment_belongs_to_the_table_below_it(self):
+        self.assertEqual(self._moved("# about brew", "# on brew"),
+                         (True, False))
+
+    def test_a_blank_line_leaves_a_comment_with_the_table_above(self):
+        """After a table: that table's. The packager's comment is followed by
+        a blank line here, so it is the winget table's, in no hash."""
+        boot = BOOT_330.replace("# about the packager\n",
+                                 "# about the packager\n\n")
+        self.assertEqual(self._moved("# about the", "# on the", boot=boot),
+                         (False, False))
+        boot = BOOT_330.replace("# about brew\n", "# about brew\n\n")
+        self.assertEqual(self._moved("# about brew", "# on brew", boot=boot),
+                         (False, True))
+
+    def test_above_the_first_table_a_blank_line_makes_the_preamble(self):
+        """The preamble is every hash's; a comment directly above the first
+        table is that table's, here one that no hash reads."""
+        self.assertEqual(self._moved("the file's own", "a"), (True, True))
+        self.assertEqual(self._moved("# about project", "# mine"),
+                         (False, False))
+
+    def test_a_comment_that_ends_the_file_is_the_last_tables(self):
+        boot = BOOT_330 + "# the end\n"
+        self.assertEqual(self._moved("# the end", "# fin", boot=boot),
+                         (True, False))
+
+    def test_a_comment_inside_an_array_stays_in_it(self):
+        boot = BOOT_330.replace("['rpm-build']", "[\n# why\n'rpm-build']")
+        self.assertEqual(self._moved("# why", "# how", boot=boot),
+                         (False, True))
+
+
+class TestMigrateTheOldReading(_PackagerTree):
+    """A pin the script wrote before #330 is carried over without a rebuild,
+    and only while this tree is what it was built from."""
+
+    #: What the script at a0b3ac4 printed for BOOT_330 and the two Dockerfiles
+    #: above: recorded, so that this does not test the old reading by itself.
+    OLD = {
+        "CI_IMAGE_SOURCE_HASH_2404": (
+            "1a07e91c57b6510a397f21852b5a91d045e0d20d2aec43228ab373907795b1e7"),
+        "CI_IMAGE_SOURCE_HASH_2204": (
+            "1a07e91c57b6510a397f21852b5a91d045e0d20d2aec43228ab373907795b1e7"),
+        "CI_PACKAGER_SOURCE_HASH": (
+            "b1ca9e18ee1e030a4613b285078822d0fd8d1ec393931b316729b3d80866bbd8"),
+    }
+    LEGACY = "c74648d08c9c478fc0ad4c189501a6cc2731ba62e06662fd67a17dba66c31d19"
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / "bootstrap.toml").write_text(BOOT_330)
+        self.pin = self.root / ".github/ci-images.env"
+
+    def _pin(self, **moved: str) -> "dict[str, str]":
+        values = {**PACKAGER_GOOD, **self.OLD, **moved}
+        r = self.pin_on(values)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return values
+
+    def _migrated(self) -> "dict[str, str]":
+        r = self.run_on("migrate", "--out", ".github/ci-images.env")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_on("check").returncode, 0)
+        return dict(ln.split("=", 1) for ln in self.pin.read_text().splitlines()
+                    if not ln.startswith("#"))
+
+    def test_an_old_pin_owes_nothing_and_check_names_the_step(self):
+        self._pin()
+        self.assertEqual(self.run_on("owing").stdout.strip(), "")
+        self.assertEqual(self.run_on("packager-owes").stdout.strip(), "0")
+        r = self.run_on("check")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("make ci-image-migrate", r.stdout)
+
+    def test_migrate_rewrites_the_hashes_and_nothing_else(self):
+        old = self._pin()
+        new = self._migrated()
+        self.assertEqual({k for k in old if old[k] != new[k]}, set(self.OLD))
+        self.assertEqual(self._migrated(), new, "a second run changed it")
+
+    def test_one_old_hash_alone_is_still_stale(self):
+        """Each hash is looked at: a pin with one old one is not current."""
+        new = {"CI_IMAGE_SOURCE_HASH_2404": self.source_hash("ubuntu:24.04"),
+               "CI_IMAGE_SOURCE_HASH_2204": self.source_hash("ubuntu:22.04"),
+               "CI_PACKAGER_SOURCE_HASH": self.packager_hash()}
+        for k in self.OLD:
+            with self.subTest(old=k):
+                self._pin(**{**new, k: self.OLD[k]})
+                self.assertNotEqual(self.run_on("check").returncode, 0)
+                self._migrated()
+
+    def test_migrate_refuses_a_hash_neither_reading_gives(self):
+        for k in self.OLD:
+            with self.subTest(moved=k):
+                self._pin(**{k: "9" * 64})
+                before = self.pin.read_text()
+                r = self.run_on("migrate", "--out", ".github/ci-images.env")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(k, r.stderr)
+                self.assertEqual(self.pin.read_text(), before)
+
+    def test_an_edited_tree_owes_the_rebuild(self):
+        self._pin()
+        (self.root / "bootstrap.toml").write_text(
+            BOOT_330.replace("'jq'", "'yq'"))
+        self.assertEqual(self.run_on("owing").stdout.split(), BASES.split())
+        self.assertNotEqual(self.run_on("migrate", "--out", "x").returncode, 0)
+
+    def test_the_one_global_hash_still_migrates(self):
+        """The pin before the per-base hashes, under the old reading too."""
+        values = {k: v for k, v in {**PACKAGER_GOOD, **self.OLD}.items()
+                  if not k.startswith("CI_IMAGE_SOURCE_HASH_")}
+        self.pin.write_text("".join(
+            f"{k}={v}\n" for k, v in
+            {**values, "CI_IMAGE_SOURCE_HASH": self.LEGACY}.items()))
+        new = self._migrated()
+        self.assertNotIn("CI_IMAGE_SOURCE_HASH", new)
+        self.assertEqual({k for k in values if values[k] != new[k]},
+                         {"CI_PACKAGER_SOURCE_HASH"})
 
 
 class TestThePackagerDockerfile(unittest.TestCase):

@@ -590,4 +590,6 @@ class Wiring(unittest.TestCase):
     def test_the_watch_runs_the_vendored_script(self) -> None:
         text = (ROOT / "scripts" / "release-watch.sh").read_text()
         self.assertIn('VERIFY_CI="$(dirname "${BASH_SOURCE[0]}")/', text)
-        self.assertIn('python3 -u "$VERIFY_CI"', text)
+        # Under STD_PYTHON (#327), split into words; tests/test_std_python.py
+        # holds the interpreter itself.
+        self.assertIn('"${STD_PY[@]}" -u "$VERIFY_CI"', text)

@@ -1,7 +1,9 @@
 name: Re-vendor adopters
 
-# Publishing here turns every adopter's `standard-check` red at once, and
-# nothing used to tell them (#41). Measured: `just-buildit` and `doppler` sat
+# Publishing here leaves every adopter behind. `standard-check` passes that
+# with a note, so it cannot stop a release half way; this PR is what brings
+# each one up to date. It used to turn every adopter red at once, and nothing
+# told them (#41). Measured: `just-buildit` and `doppler` sat
 # red on `main` with nobody aware, `~/.claude` and `mcp-store` went red an
 # hour later when a second change landed, and two open re-vendor PRs silently
 # stopped being re-vendors between being cut and reviewed. Five repos, the
@@ -244,13 +246,13 @@ jobs:
                  msg=$(printf '%s\n' \
                    "chore: re-vendor from canonical $SHA" \
                    "" \
-                   "Opened automatically: publishing to just-buildit.github.io" \
-                   "turns every adopter's standard-check red at once, and" \
-                   "nothing used to say why (just-buildit.github.io#41)." \
+                   "Opened automatically: canonical published a newer version." \
+                   "Until this merges, standard-check passes and says this" \
+                   "repo is behind, so it can wait for a release to finish." \
                    "" \
                    "make standard-update, not an edit -- vendored files are" \
                    "verbatim and the drift gate fails make lint on any" \
-                   "difference." \
+                   "edit." \
                    "" \
                    "Canonical commit: $SHA")
                  # add -A, then commit: `commit -a` stages TRACKED files only,

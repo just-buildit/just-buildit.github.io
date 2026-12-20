@@ -151,7 +151,9 @@ class ThroughTheStub(unittest.TestCase):
             "RELEASE_WATCH_CMD = @printf '[%s]\\n' \"$$STD_PYTHON\"\n"
             "CI_IMAGE_REPO = true\n"
             "include standard.mk\n"
-            f"STD_PYTHON = {stub} -3\n"
+            # Forward slashes: on Windows a backslash path is dropped by
+            # every recipe that goes through sh (#327).
+            f"STD_PYTHON = {stub.as_posix()} -3\n"
             "print-changelog-python:\n"
             "\t@echo '$(CHANGELOG_PYTHON)'\n"
             "print-env:\n"
@@ -167,7 +169,7 @@ class ThroughTheStub(unittest.TestCase):
             "  test:\n    needs: changes\n    runs-on: ubuntu-latest\n"
             "    steps:\n      - run: echo hi\n"
         )
-        self.stub = stub
+        self.stub = stub.as_posix()
         self.env = {k: v for k, v in os.environ.items() if k != "MAKEFLAGS"}
         self.env["PATH"] = f"{bin_dir}{os.pathsep}{self.env['PATH']}"
 
@@ -232,7 +234,13 @@ class ReleaseWatch(unittest.TestCase):
         if value is not None:
             env["STD_PYTHON"] = value
         out = subprocess.run(
-            ["bash", "-c", line + '\nprintf "%s\\n" "${STD_PY[@]}"'],
+            # which(), not a bare "bash": Windows looks in System32 before
+            # PATH, and System32's bash.exe is WSL's, which drops the env.
+            [
+                str(shutil.which("bash")),
+                "-c",
+                line + '\nprintf "%s\\n" "${STD_PY[@]}"',
+            ],
             env=env,
             capture_output=True,
             text=True,

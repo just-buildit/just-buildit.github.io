@@ -196,11 +196,14 @@ CLEAN_CMD      ?=
 # macOS have `python3`; a Windows box with Python from winget may not, its
 # `python3` being the Microsoft Store alias stub, so set `STD_PYTHON = py -3`
 # (or `uv run python`), before or after the include: it is read only when a
-# recipe runs, and it may be more than one word. Only `release-watch`
-# exports it, for the vendored shell script it runs (release-watch.sh): an
-# export to every recipe costs every adopter environment space (#257). A
-# literal `python3` anywhere else in this file is refused by
-# tests/test_std_python.py.
+# recipe runs, and it may be more than one word. A path in it takes
+# forward slashes (`C:/Python314/python.exe`): a recipe that goes through
+# sh drops backslashes, so `C:\Python314\python.exe` works in some targets
+# and is "not found" in others (measured on Windows, GNU make 4.4.1, #327).
+# Only `release-watch` exports it, for the vendored shell script it runs
+# (release-watch.sh): an export to every recipe costs every adopter
+# environment space (#257). A literal `python3` anywhere else in this file
+# is refused by tests/test_std_python.py.
 STD_PYTHON     ?= python3
 
 # `lint-<tool>` dispatch. LINT_TOOLS names the tools; LINT_<tool> holds the

@@ -6,7 +6,7 @@
 .DESCRIPTION
     The PowerShell front door:
 
-        irm https://just-buildit.github.io/get-jb.ps1 | iex
+        irm https://just-buildit.github.io/get-jrx.ps1 | iex
         jrx setup-system
 
     This script:
@@ -30,7 +30,7 @@
 
     What is NOT installed, deliberately: bash, Git for Windows, and uv. An
     earlier version of this script found Git for Windows' bash (installing
-    it when absent), ran get-jb.sh in it and forwarded every jrx call into
+    it when absent), ran get-jrx.sh in it and forwarded every jrx call into
     it through environment variables to survive MSYS's argument mangling.
     All of that is gone: just-runit.ps1 runs PowerShell scripts directly.
     A bash script or a function call has no meaning without bash and is
@@ -73,7 +73,7 @@
       JRX_WINGET       use this winget; empty means "no winget" (tests)
 
 .EXAMPLE
-    irm https://just-buildit.github.io/get-jb.ps1 | iex
+    irm https://just-buildit.github.io/get-jrx.ps1 | iex
 
     Install, then `jrx setup-system` sets up the rest of the machine.
 
@@ -87,6 +87,10 @@
 
 # Every name below is removed again when the script finishes (see the end
 # of the file), because `irm | iex` defines them in the caller's session.
+# The markers keep the installer's old name on purpose: they are how a
+# re-run finds the block an earlier install wrote, and an existing profile
+# carries exactly these lines. Renaming them would leave every old block
+# in place and append a second one.
 $JbBlockBegin = '# >>> just-bashit get-jb.ps1 >>>'
 $JbBlockEnd = '# <<< just-bashit get-jb.ps1 <<<'
 $JbDefaultBase = 'https://just-buildit.github.io/jbs'
@@ -250,7 +254,7 @@ function Install-JbRunner {
     try {
         Invoke-JbDownload -Url $url -Path $Path
     } catch {
-        throw "get-jb.ps1: could not download $url ($($_.Exception.Message))"
+        throw "get-jrx.ps1: could not download $url ($($_.Exception.Message))"
     }
     Unblock-File -LiteralPath $Path -ErrorAction SilentlyContinue
     $Path
@@ -280,7 +284,7 @@ function Get-JbProfileBlock {
     $r = $Runner -replace "'", "''"
     $lines = @(
         '# jrx runs PowerShell scripts through just-runit.ps1; no bash is involved.'
-        '# Written by get-jb.ps1 (https://just-buildit.github.io/get-jb.ps1);'
+        '# Written by get-jrx.ps1 (https://just-buildit.github.io/get-jrx.ps1);'
         '# re-run it to refresh this block, or delete the block to remove jrx.'
     )
     foreach ($name in 'jrx', 'jbx', 'just-runit') {
@@ -351,7 +355,7 @@ function Merge-JbProfileBlock {
     $begins = @($Existing | Where-Object { $_ -eq $JbBlockBegin }).Count
     $ends = @($Existing | Where-Object { $_ -eq $JbBlockEnd }).Count
     if ($begins -gt 1 -or $begins -ne $ends) {
-        throw ("get-jb.ps1: the profile holds $begins '$JbBlockBegin' and " +
+        throw ("get-jrx.ps1: the profile holds $begins '$JbBlockBegin' and " +
             "$ends '$JbBlockEnd' lines; expected one of each or none. " +
             "Refusing to guess -- remove the extra lines and re-run.")
     }
@@ -430,14 +434,14 @@ function Get-JbUnreadableReason {
         $e = $e.InnerException
     }
     if ($cloud) {
-        return ("get-jb.ps1: skipped $Path -- it is an online-only OneDrive " +
+        return ("get-jrx.ps1: skipped $Path -- it is an online-only OneDrive " +
             "file and OneDrive is not running or is uninstalled, so it cannot " +
             "be read, and jb never overwrites a profile it cannot read. To fix: " +
             "recover it from onedrive.com if you want its content, then delete " +
             "the placeholder (or reinstall OneDrive to download it), and re-run " +
             "the one-liner.")
     }
-    "get-jb.ps1: skipped $Path -- it could not be read ($($detail.Trim())), " +
+    "get-jrx.ps1: skipped $Path -- it could not be read ($($detail.Trim())), " +
         "and jb never overwrites a profile it cannot read. Fix what stops it " +
         "being read, then re-run the one-liner."
 }
@@ -517,13 +521,13 @@ function Write-JbProfileAll {
 function Write-JbBanner {
     <#
     .SYNOPSIS
-        The same disclaimer get-jb.sh prints, naming this script's URL.
+        The same disclaimer get-jrx.sh prints, naming this script's URL.
     #>
     $box = @(
         '  +----------------------------------------------------------+'
         '  |  This script is provided AS IS, without warranty of any  |'
         '  |  kind. Review the source before running:                 |'
-        '  |  https://just-buildit.github.io/get-jb.ps1               |'
+        '  |  https://just-buildit.github.io/get-jrx.ps1               |'
         '  |                                                          |'
         '  |  The tool it installs fetches and executes arbitrary     |'
         '  |  code from URLs you provide. It performs no review,      |'
@@ -647,10 +651,10 @@ function Install-JustBashit {
         $global:LASTEXITCODE = 0
     }
     if ($LASTEXITCODE -ne 0) {
-        throw "get-jb.ps1: just-runit.ps1 was installed but did not run (exit $LASTEXITCODE)."
+        throw "get-jrx.ps1: just-runit.ps1 was installed but did not run (exit $LASTEXITCODE)."
     }
     if ($skipped.Count -gt 0) {
-        throw ("get-jb.ps1: jrx works in this session, but its function was " +
+        throw ("get-jrx.ps1: jrx works in this session, but its function was " +
             "NOT added to $($skipped -join ', ') (see the warning above), so " +
             "new sessions reading that profile will not have it. Fix it as " +
             "the warning says and re-run.")

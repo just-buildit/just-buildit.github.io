@@ -49,7 +49,7 @@
     that fails with a cached copy present uses the copy and says so.
 
     Windows PowerShell 5.1 and PowerShell 7 both run this file, because
-    get-jb.ps1 bootstraps from 5.1 on a bare machine. The script it runs
+    get-jrx.ps1 bootstraps from 5.1 on a bare machine. The script it runs
     needs pwsh 7 when it says so (#Requires), and a machine without it is
     told the one winget command that fixes that.
 

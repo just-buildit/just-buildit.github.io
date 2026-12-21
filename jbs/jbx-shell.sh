@@ -32,12 +32,12 @@
 # started any other way (bash setup-system.sh, a script) has neither         #
 # variable, writes no marker, and prints the "open a new shell" hint         #
 # instead, so a stale marker cannot be applied to some later shell. In       #
-# PowerShell, get-jb.ps1's jrx function sets both too, with a marker of its  #
+# PowerShell, get-jrx.ps1's jrx function sets both too, with a marker of its  #
 # own, and applies the `path` lines to $env:PATH.                            #
 #                                                                            #
 # POSIX sh on purpose -- no `local`, no [[ ]], no arrays -- so it works the  #
 # same in bash, zsh, dash and busybox ash, on every distro. Installed by     #
-# get-jb.sh (which sources it at once) and by setup-system's shell step;     #
+# get-jrx.sh (which sources it at once) and by setup-system's shell step;     #
 # bashrc.sh sources it in every later shell.                                 #
 #                                                                            #
 # Example:                                                                   #

@@ -2462,7 +2462,7 @@ _path_add() {
 
 # tools — uv, then this repo's pre-commit hooks if that applies here.
 #
-# uv comes from pkg.sh's install-uv, which get-jb.sh and jrx share: winget
+# uv comes from pkg.sh's install-uv, which get-jrx.sh and jrx share: winget
 # on Windows, so ARM64 gets the native build from an emulated x64 shell
 # (#171), astral's install.sh elsewhere. The directory it prints goes first
 # on this run's PATH, so the hooks below and the installed report find uv.

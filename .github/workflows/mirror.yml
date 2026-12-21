@@ -27,11 +27,20 @@ jobs:
         run: |
           set -euo pipefail
           declare -A SOURCES=(
-            [get-jb.sh]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jb.sh"
-            # The PowerShell front door (just-bashit#172): `irm .../get-jb.ps1 | iex`
-            # on native Windows, beside get-jb.sh at the root.
-            [get-jb.ps1]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jb.ps1"
-            [just-runit]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/just-runit"
+            [get-jrx.sh]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jrx.sh"
+            # The PowerShell front door (just-bashit#172): `irm .../get-jrx.ps1 | iex`
+            # on native Windows, beside get-jrx.sh at the root.
+            [get-jrx.ps1]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jrx.ps1"
+            # The installers' old names, kept serving the SAME source so a
+            # one-liner already in a README or CI job keeps working. Same
+            # bytes as get-jrx.*, never a second copy that could drift.
+            [get-jb.sh]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jrx.sh"
+            [get-jb.ps1]="https://raw.githubusercontent.com/just-buildit/just-runit/main/src/just_runit/get-jrx.ps1"
+            # No root `just-runit`: the just-runit repo's own Pages site lives at
+            # /just-runit/, and GitHub serves a project site's 301 there in
+            # place of an org-site file of the same name. A root copy could
+            # never be fetched (it broke just-makeit's CI, which saved the
+            # redirect's HTML page as the runner). The runner is /jbs/just-runit.
             # Shadowed by the aliases.toml entry pointing at jbs/, so this
             # copy is only reached if that fetch fails -- and it sat at
             # 0.4.1 while jbs/ was three releases ahead. A fallback that
@@ -72,6 +81,11 @@ jobs:
           # when jbx runs it, and a *.sh-only mirror 404'd it (#60).
           cp "${tmp}"/jb/src/just_runit/*.ps1 jbs/
           cp "${tmp}"/jb/src/just_runit/just-runit jbs/
+          # The old installer names, for scripts already in users' caches
+          # that co-fetch them (v0.20.0's windows-folders.ps1 dot-sources
+          # get-jb.ps1). Copies of the same bytes, made here, not sources.
+          cp jbs/get-jrx.sh jbs/get-jb.sh
+          cp jbs/get-jrx.ps1 jbs/get-jb.ps1
           rm -rf "${tmp}"
 
       # Fetches carry bytes, not modes: curl -o + mv and cp from a clone
@@ -82,7 +96,7 @@ jobs:
       - name: Set modes from content (#289)
         run: |
           set -euo pipefail
-          for f in get-jb.sh get-jb.ps1 just-runit install-deps.sh jbs/*; do
+          for f in get-jrx.sh get-jrx.ps1 get-jb.sh get-jb.ps1 install-deps.sh jbs/*; do
             if [ "$(head -c2 "$f")" = '#!' ]; then
               chmod 755 "$f"
             else

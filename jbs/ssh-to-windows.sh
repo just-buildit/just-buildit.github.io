@@ -110,7 +110,7 @@ done
 # Overridable so the suite can exercise this on a Linux runner, which is the
 # only place CI has. A tool that can only be tested on the one platform it
 # targets gets tested by hand, which means eventually not at all.
-_PROC_VERSION="${JB_PROC_VERSION:-/proc/version}"
+_PROC_VERSION="${JRX_PROC_VERSION:-${JB_PROC_VERSION:-/proc/version}}"
 
 if ! { [[ -r ${_PROC_VERSION} ]] && grep -qi microsoft "${_PROC_VERSION}"; }; then
 	_die "not running under WSL — there is no Windows profile to publish to"

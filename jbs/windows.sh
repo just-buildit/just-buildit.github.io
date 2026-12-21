@@ -26,7 +26,7 @@
 # to. Then the directories Windows itself puts these programs in, under
 # wherever the C: drive is mounted. The mount point is read from the mount
 # table, not assumed to be /mnt/c: [automount] root in /etc/wsl.conf moves
-# it. JB_PROC_MOUNTS overrides the table, so a Linux test runner can fake one.
+# it. JRX_PROC_MOUNTS overrides the table, so a Linux test runner can fake one.
 #
 #   System32                          cmd.exe, icacls.exe, wsl.exe, ...
 #   System32/WindowsPowerShell/v1.0   powershell.exe (Windows PowerShell 5.1)
@@ -43,7 +43,7 @@ win-exe() {
 		return 0
 	fi
 	root="$(awk '$1 ~ /^C:/ && /drvfs/ { print $2; exit }' \
-		"${JB_PROC_MOUNTS:-/proc/mounts}" 2>/dev/null || true)"
+		"${JRX_PROC_MOUNTS:-${JB_PROC_MOUNTS:-/proc/mounts}}" 2>/dev/null || true)"
 	[[ -n ${root} ]] || return 1
 	for p in "${root}/Windows/System32/${name}" \
 		"${root}/Windows/System32/WindowsPowerShell/v1.0/${name}" \
@@ -93,7 +93,7 @@ win-home() {
 #
 # The host is WSL's default gateway (NAT networking), then, if that does not
 # answer, this machine's Windows tailnet address (`tailscale.exe ip -4`).
-# JB_WIN_HOST names the one host to try instead. The gateway is reached
+# JRX_WIN_HOST names the one host to try instead. The gateway is reached
 # through jb-sshd-wsl, a rule pinned to WSL's adapter; on a box set up before
 # the task that re-pins it existed, the first reboot strands it, and the
 # step that would register the task could not reach Windows through the rule
@@ -152,14 +152,14 @@ WIN_ELEVATED_PS="[bool](& (Join-Path \$env:SystemRoot 'System32\\whoami.exe') /g
 # admin PowerShell, or a shell started from one), 1 otherwise or when there
 # is no Windows to ask. A Windows program started from here inherits that
 # token, so an elevated step can run directly, with no UAC prompt.
-# JB_WIN_ELEVATED=1 or 0 answers instead, for a test: CI's Windows runners
+# JRX_WIN_ELEVATED=1 or 0 answers instead, for a test: CI's Windows runners
 # are elevated, so a test that did not pin it would test the runner.
 #
 # Example:
 #   . windows.sh
 #   if win-elevated; then echo "admin: no prompt needed"; fi
 win-elevated() {
-	case "${JB_WIN_ELEVATED:-}" in
+	case "${JRX_WIN_ELEVATED:-${JB_WIN_ELEVATED:-}}" in
 	1) return 0 ;;
 	0) return 1 ;;
 	esac
@@ -186,8 +186,8 @@ win-admin-channel() {
 		"${cmd}" /c 'echo %COMPUTERNAME%' 2>/dev/null
 	) | tr -d '\r\n')"
 	[[ -n ${user} && -n ${name} ]] || return 1
-	if [[ -n ${JB_WIN_HOST:-} ]]; then
-		hosts=("${JB_WIN_HOST}")
+	if [[ -n ${JRX_WIN_HOST:-${JB_WIN_HOST:-}} ]]; then
+		hosts=("${JRX_WIN_HOST:-${JB_WIN_HOST}}")
 	else
 		host="$(ip route show default 2>/dev/null | awk '{ print $3; exit }')"
 		[[ -z ${host} ]] || hosts+=("${host}")

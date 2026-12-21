@@ -424,7 +424,7 @@ _vs_requires() {
 # starts in %SystemRoot%, so a WSL working directory (a UNC path) never
 # reaches it.
 #
-# JB_WIN_EXIT names a stand-in for PowerShell, for a test: it gets
+# JRX_WIN_EXIT names a stand-in for PowerShell, for a test: it gets
 # [--runas | --ssh DEST] EXE ARG... and reports the code the same way.
 # ---------------------------------------------------------------------------
 _WIN_RC=""
@@ -439,8 +439,8 @@ _win_exit() {
 	fi
 	_WIN_RC=""
 	local -a _cmd
-	if [ -n "${JB_WIN_EXIT:-}" ]; then
-		_cmd=("${JB_WIN_EXIT}")
+	if [ -n "${JRX_WIN_EXIT:-${JB_WIN_EXIT:-}}" ]; then
+		_cmd=("${JRX_WIN_EXIT:-${JB_WIN_EXIT}}")
 		[ "${_runas}" -eq 1 ] && _cmd+=(--runas)
 		[ -n "${_ssh}" ] && _cmd+=(--ssh "${_ssh}")
 		_cmd+=("$@")
@@ -575,7 +575,7 @@ _vs_missing() {
 # A modify takes 5-20 minutes, and silent it looks hung, so a progress line
 # runs beside it: the elapsed time and the installer's latest activity. On a
 # terminal (stderr a TTY) one line is rewritten in place every second;
-# otherwise one line is printed every JB_VS_PROGRESS_EVERY seconds (30).
+# otherwise one line is printed every JRX_VS_PROGRESS_EVERY seconds (30).
 #
 # The activity is read from the VS Installer's own log,
 # %TEMP%\dd_setup_<timestamp>.log -- the main log, not its _errors.log or
@@ -597,14 +597,14 @@ _vs_missing() {
 # with neither, the line shows the elapsed time alone. The newest
 # dd_setup_<digits>.log written since the install started is the one:
 # the bootstrapper writes a small one first, then the main one.
-# JB_VS_TEMP overrides %TEMP%, for a test.
+# JRX_VS_TEMP overrides %TEMP%, for a test.
 # ---------------------------------------------------------------------------
 
 # _vs_temp_dir -- the Windows %TEMP%, as a local path, or failure.
 _vs_temp_dir() {
 	local _raw
-	if [ -n "${JB_VS_TEMP+x}" ]; then
-		printf '%s\n' "${JB_VS_TEMP}"
+	if [ -n "${JRX_VS_TEMP+x}${JB_VS_TEMP+x}" ]; then # jb-compat: set at all, either name
+		printf '%s\n' "${JRX_VS_TEMP-${JB_VS_TEMP}}"
 		return 0
 	fi
 	_raw="$(_win_env TEMP)" || return 1
@@ -684,7 +684,7 @@ _vs_progress() {
 		_next=0
 		trap 'printf "\n" >&2; exit 0' TERM
 	else
-		_every="${JB_VS_PROGRESS_EVERY:-30}"
+		_every="${JRX_VS_PROGRESS_EVERY:-${JB_VS_PROGRESS_EVERY:-30}}"
 		_next="${_every}"
 	fi
 	SECONDS=0

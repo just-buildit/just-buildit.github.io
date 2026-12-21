@@ -17,16 +17,17 @@
 # lookup has no PATHEXT to append and the interop directory holds only the
 # .exe. A bare `winget` is tried first, for a shim of that name.
 #
-# JB_WINGET overrides, set to a stub for a test or to empty for "none here".
+# JRX_WINGET overrides, set to a stub for a test or to empty for "none here".
 # PATH cannot express either: the WindowsApps interop directory is on PATH in
 # both shells, and a name removed from it is still reachable by the other
 # spelling.
 # ---------------------------------------------------------------------------
 winget-bin() {
 	local _b
-	if [ -n "${JB_WINGET+x}" ]; then
-		[ -n "${JB_WINGET}" ] || return 1
-		printf '%s\n' "${JB_WINGET}"
+	if [ -n "${JRX_WINGET+x}${JB_WINGET+x}" ]; then # jb-compat: set at all, either name
+		_b="${JRX_WINGET-${JB_WINGET}}"
+		[ -n "${_b}" ] || return 1
+		printf '%s\n' "${_b}"
 		return 0
 	fi
 	for _b in winget winget.exe; do
@@ -111,11 +112,11 @@ _win_env() {
 # _vs_installer_dir -- the Visual Studio Installer directory, which holds
 # vswhere.exe and setup.exe, as a local path. It is
 # %ProgramFiles(x86)%\Microsoft Visual Studio\Installer on every install.
-# JB_VS_INSTALLER overrides, set to a directory of stubs for a test.
+# JRX_VS_INSTALLER overrides, set to a directory of stubs for a test.
 _vs_installer_dir() {
 	local _raw
-	if [ -n "${JB_VS_INSTALLER+x}" ]; then
-		printf '%s\n' "${JB_VS_INSTALLER}"
+	if [ -n "${JRX_VS_INSTALLER+x}${JB_VS_INSTALLER+x}" ]; then # jb-compat: set at all, either name
+		printf '%s\n' "${JRX_VS_INSTALLER-${JB_VS_INSTALLER}}"
 		return 0
 	fi
 	_raw="$(_win_env 'ProgramFiles(x86)')" || return 1
@@ -186,7 +187,7 @@ _curl_tls_init() {
 # install-uv [-n]
 #
 # Install uv, the ONE way every just-runit entry point does it: get-jb.sh,
-# setup-system's tools step and jbx's Python runner all call this (#171).
+# setup-system's tools step and jrx's Python runner all call this (#171).
 #
 # astral's install.sh. It needs awk (a minimal Debian 13 WSL image has none)
 # and curl, and is refused with the reason when either is missing. (Native
@@ -262,10 +263,10 @@ install-uv() {
 		echo "install-uv: uv's installer needs awk, and there is none here" >&2
 		return 1
 	fi
-	# JB_NO_VERIFY=1 is how `jbx --no-verify` reaches this fetch: it
+	# JRX_NO_VERIFY=1 is how `jrx --no-verify` reaches this fetch: it
 	# documents covering the nested uv install, and this is that download.
 	local tls=()
-	[ "${JB_NO_VERIFY:-0}" = 1 ] && tls=(--insecure)
+	[ "${JRX_NO_VERIFY:-${JB_NO_VERIFY:-0}}" = 1 ] && tls=(--insecure)
 	_curl_tls_init
 	tmp="$(mktemp "${TMPDIR:-/tmp}/uv-install.XXXXXX")" || return 1
 	if ! curl -LsSf --proto '=https' --tlsv1.2 \
@@ -323,18 +324,18 @@ get-pkg-mgr() {
 	done
 	shift "$((OPTIND - 1))"
 
-	# Read through JB_UNAME_S so a test can pin a platform: the Windows-bash
+	# Read through JRX_UNAME_S so a test can pin a platform: the Windows-bash
 	# refusal below is reached on no Linux or macOS runner otherwise.
 	local os
-	os="${JB_UNAME_S:-$(uname -s)}"
+	os="${JRX_UNAME_S:-${JB_UNAME_S:-$(uname -s)}}"
 	case "${os}" in
 	Darwin)
 		echo "brew"
 		;;
 	Linux)
 		local ID="" ID_LIKE=""
-		# JB_OS_RELEASE lets a test pin a distro, as JB_UNAME_S pins an OS.
-		local osr="${JB_OS_RELEASE:-/etc/os-release}"
+		# JRX_OS_RELEASE lets a test pin a distro, as JRX_UNAME_S pins an OS.
+		local osr="${JRX_OS_RELEASE:-${JB_OS_RELEASE:-/etc/os-release}}"
 		# shellcheck source=/dev/null
 		[ -f "${osr}" ] && . "${osr}"
 		case "${ID_LIKE:-} ${ID:-}" in

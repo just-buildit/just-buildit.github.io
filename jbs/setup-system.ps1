@@ -238,9 +238,9 @@ function Get-JbWindowsOpenSsh {
     # Windows' own OpenSSH client program (ssh.exe, ssh-add.exe,
     # ssh-keygen.exe), by full path, never a PATH lookup: Git for Windows
     # puts its own MSYS ssh first on PATH, and that ssh reaches no agent.
-    # JB_WIN_OPENSSH names the directory instead, for a test.
+    # JRX_WIN_OPENSSH names the directory instead, for a test.
     param([Parameter(Mandatory)][string]$Name)
-    $dir = $env:JB_WIN_OPENSSH
+    $dir = $(if ($env:JRX_WIN_OPENSSH) { $env:JRX_WIN_OPENSSH } else { $env:JB_WIN_OPENSSH })
     if (-not $dir) { $dir = Join-Path $env:SystemRoot 'System32\OpenSSH' }
     $p = Join-Path $dir $Name
     if (Test-Path -LiteralPath $p -PathType Leaf) { $p }
@@ -606,7 +606,7 @@ function Test-JbGitHubKey {
     # refusal is either "not registered" or "a passphrase key the agent does
     # not hold"; the two look the same from here, so the message names both.
     param([string]$Key)
-    if ($env:JB_SSH_GITHUB_CHECK -eq '0') { return }
+    if ($(if ($env:JRX_SSH_GITHUB_CHECK) { $env:JRX_SSH_GITHUB_CHECK } else { $env:JB_SSH_GITHUB_CHECK }) -eq '0') { return }
     if ($DryRun) { Write-Info "would test $Key against git@github.com"; return }
     $ssh = Get-JbWindowsOpenSsh -Name 'ssh.exe'
     if (-not $ssh) { Add-Result 'github:  not tested (no Windows OpenSSH client)'; return }
@@ -955,7 +955,7 @@ function Add-JbNewPathEntry {
     foreach ($d in @(Get-JbRegistryPathEntry | Select-Object -Unique)) {
         if ($d -in $Before -or $d -in $have) { continue }
         $env:PATH = "$env:PATH;$d"
-        if ($env:JB_RELOAD_MARKER) { Add-Content -LiteralPath $env:JB_RELOAD_MARKER -Value "path $d" }
+        if ($(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER })) { Add-Content -LiteralPath $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER }) -Value "path $d" }
     }
 }
 
@@ -967,8 +967,8 @@ function Add-JbWingetLinkDir {
     # it without a new window.
     $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
     if ($env:PATH -notlike "*$links*") { $env:PATH = "$links;$env:PATH" }
-    if ($env:JB_RELOAD_MARKER) {
-        Add-Content -LiteralPath $env:JB_RELOAD_MARKER -Value "path $links"
+    if ($(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER })) {
+        Add-Content -LiteralPath $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER }) -Value "path $links"
     }
 }
 
@@ -1098,7 +1098,7 @@ function Invoke-ClaudeStep {
 
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     [Console]::Error.WriteLine(
-        'setup-system.ps1 is for native Windows. On Linux, macOS and WSL use setup-system.sh (jbx setup-system).')
+        'setup-system.ps1 is for native Windows. On Linux, macOS and WSL use setup-system.sh (jrx setup-system).')
     exit 2
 }
 

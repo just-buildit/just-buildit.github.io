@@ -29,9 +29,9 @@
          %USERPROFILE%\<Folder>, REG_EXPAND_SZ.
       4. Each folder is reported: what moved, and how many online-only
          files stayed behind, to download from onedrive.com.
-      5. When Documents moved, get-jb.ps1's profile writer rewrites the jbx
+      5. When Documents moved, get-jb.ps1's profile writer rewrites the jrx
          block into the restored Documents' profiles, so PowerShell finds
-         jbx there.
+         jrx there.
 
     A folder already local is left alone and reported `ok (local)`, so a
     re-run changes nothing.
@@ -40,12 +40,12 @@
     a Known Folder Move policy (KFMSilentOptIn, KFMBlockOptOut under
     HKLM:\SOFTWARE\Policies\Microsoft\OneDrive) is set -- nothing is moved
     and OneDrive is not uninstalled; that is a separate choice. It is
-    reported, and the jbx block still goes in the LOCAL Documents'
+    reported, and the jrx block still goes in the LOCAL Documents'
     profiles, ready for when the folders move back. Nothing is ever written
     under OneDrive: it is unreliable -- a profile there can be an
     online-only placeholder nothing can read (#202) -- so until Documents
     is local, PowerShell, which reads its profile from Documents as Windows
-    resolves it, does not load jbx, and the result line says so. A profile
+    resolves it, does not load jrx, and the result line says so. A profile
     that cannot be read is never written (get-jb.ps1's Write-JbProfile
     decides that).
 
@@ -53,11 +53,11 @@
     in its summary; every line before it is progress.
 
     Environment (tests point every one at scratch state):
-      JB_KNOWN_FOLDERS_KEY    the User Shell Folders key to read and write
-      JB_ONEDRIVE_POLICY_KEY  the OneDrive policy key to read
-      JB_ONEDRIVE_PROCESS     the process name that means OneDrive runs
+      JRX_KNOWN_FOLDERS_KEY    the User Shell Folders key to read and write
+      JRX_ONEDRIVE_POLICY_KEY  the OneDrive policy key to read
+      JRX_ONEDRIVE_PROCESS     the process name that means OneDrive runs
       USERPROFILE             the local profile the folders move into
-      JB_PS_PROFILE           when set, profiles are left alone: the user
+      JRX_PS_PROFILE           when set, profiles are left alone: the user
                               has named their own
 
 .PARAMETER DryRun
@@ -71,7 +71,7 @@
 [CmdletBinding()]
 param([switch]$DryRun)
 
-# The profile reader, writer and jbx block are get-jb.ps1's; dot-sourcing it
+# The profile reader, writer and jrx block are get-jb.ps1's; dot-sourcing it
 # defines them and stops at its own guard, installing nothing.
 . (Join-Path $PSScriptRoot 'get-jb.ps1')
 
@@ -90,9 +90,9 @@ $JbCloudAttributes = 0x400000 -bor 0x1000
 function Get-JbShellFolderKey {
     <#
     .SYNOPSIS
-        The User Shell Folders key: JB_KNOWN_FOLDERS_KEY, else the user's.
+        The User Shell Folders key: JRX_KNOWN_FOLDERS_KEY, else the user's.
     #>
-    if ($env:JB_KNOWN_FOLDERS_KEY) { return $env:JB_KNOWN_FOLDERS_KEY }
+    if ($(if ($env:JRX_KNOWN_FOLDERS_KEY) { $env:JRX_KNOWN_FOLDERS_KEY } else { $env:JB_KNOWN_FOLDERS_KEY })) { return $(if ($env:JRX_KNOWN_FOLDERS_KEY) { $env:JRX_KNOWN_FOLDERS_KEY } else { $env:JB_KNOWN_FOLDERS_KEY }) }
     'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
 }
 
@@ -160,12 +160,12 @@ function Get-JbOneDriveBlock {
     #>
     $reasons = @()
     $proc = 'OneDrive'
-    if ($env:JB_ONEDRIVE_PROCESS) { $proc = $env:JB_ONEDRIVE_PROCESS }
+    if ($(if ($env:JRX_ONEDRIVE_PROCESS) { $env:JRX_ONEDRIVE_PROCESS } else { $env:JB_ONEDRIVE_PROCESS })) { $proc = $(if ($env:JRX_ONEDRIVE_PROCESS) { $env:JRX_ONEDRIVE_PROCESS } else { $env:JB_ONEDRIVE_PROCESS }) }
     if (Get-Process -Name $proc -ErrorAction SilentlyContinue) {
         $reasons += 'OneDrive is running'
     }
     $key = 'HKLM:\SOFTWARE\Policies\Microsoft\OneDrive'
-    if ($env:JB_ONEDRIVE_POLICY_KEY) { $key = $env:JB_ONEDRIVE_POLICY_KEY }
+    if ($(if ($env:JRX_ONEDRIVE_POLICY_KEY) { $env:JRX_ONEDRIVE_POLICY_KEY } else { $env:JB_ONEDRIVE_POLICY_KEY })) { $key = $(if ($env:JRX_ONEDRIVE_POLICY_KEY) { $env:JRX_ONEDRIVE_POLICY_KEY } else { $env:JB_ONEDRIVE_POLICY_KEY }) }
     $policy = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
     if ($policy) {
         foreach ($name in 'KFMSilentOptIn', 'KFMBlockOptOut') {
@@ -220,7 +220,7 @@ function Move-JbFolderContent {
 function Get-JbJbxBlock {
     <#
     .SYNOPSIS
-        The jbx profile block get-jb.ps1 writes; nothing when get-jb.ps1 has
+        The jrx profile block get-jb.ps1 writes; nothing when get-jb.ps1 has
         not installed just-runit.ps1 for PowerShell here.
     #>
     $runner = Get-JbRunnerPath
@@ -263,7 +263,7 @@ function Invoke-JbKnownFolderRestore {
     }
     $names = ($onedrive | ForEach-Object { $_.Folder }) -join ', '
     $docs = $onedrive | Where-Object { $_.Name -eq 'Personal' }
-    $profiles = -not $env:JB_PS_PROFILE
+    $profiles = -not $(if ($env:JRX_PS_PROFILE) { $env:JRX_PS_PROFILE } else { $env:JB_PS_PROFILE })
 
     $why = @(Get-JbOneDriveBlock)
     if ($why.Count -gt 0) {
@@ -274,18 +274,18 @@ function Invoke-JbKnownFolderRestore {
         $note = 'no profile needed'
         if ($docs -and $profiles) {
             # Local only: nothing is written under OneDrive (#202). PowerShell
-            # reads the redirected profile until Documents moves back, so jbx
+            # reads the redirected profile until Documents moves back, so jrx
             # is not loaded there until then -- the note says so.
             $block = Get-JbJbxBlock
             if (-not $block) {
-                $note = 'no jbx profile block to keep'
+                $note = 'no jrx profile block to keep'
             } elseif ($DryRun) {
-                Write-Output "would put jbx in $(Join-Path $docs.Local '*\profile.ps1'); nothing under OneDrive"
+                Write-Output "would put jrx in $(Join-Path $docs.Local '*\profile.ps1'); nothing under OneDrive"
                 $note = 'local profile (dry run)'
             } else {
                 $local = @(Get-JbProfilePath -Documents $docs.Local)
                 $skipped = @(Write-JbProfileAll -Path $local -Body $block)
-                $note = 'jbx in the local profile; PowerShell loads it once Documents is local'
+                $note = 'jrx in the local profile; PowerShell loads it once Documents is local'
                 if ($skipped.Count -gt 0) { $note += "; skipped $($skipped -join ', ')" }
             }
         }
@@ -344,7 +344,7 @@ function Invoke-JbKnownFolderRestore {
     if ($docs -and $profiles -and ($done -contains 'Documents')) {
         $block = Get-JbJbxBlock
         if ($block -and $DryRun) {
-            Write-Output "would write the jbx block into $(Join-Path $docs.Local '*\profile.ps1')"
+            Write-Output "would write the jrx block into $(Join-Path $docs.Local '*\profile.ps1')"
         } elseif ($block) {
             $skipped = @(Write-JbProfileAll -Path @(Get-JbProfilePath -Documents $docs.Local) -Body $block)
             if ($skipped.Count -gt 0) { $note = "; profile skipped: $($skipped -join ', ')" }

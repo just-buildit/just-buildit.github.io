@@ -41,9 +41,9 @@
                                      Re-encrypt with another backend.
       rekey [NAME...]                Re-encrypt to the current recipients.
 
-    Files. The store is %LOCALAPPDATA%\jb\secrets (JB_SECRETS_DIR), one
+    Files. The store is %LOCALAPPDATA%\jb\secrets (JRX_SECRETS_DIR), one
     NAME.gpg or NAME.age per secret; the extension IS the backend. The config
-    is %APPDATA%\jb\secrets\recipients (JB_SECRETS_CONFIG), one `KEY VALUE`
+    is %APPDATA%\jb\secrets\recipients (JRX_SECRETS_CONFIG), one `KEY VALUE`
     per line, `#` starting a comment, in the bash tool's format:
 
         gpg 0123456789ABCDEF0123456789ABCDEF01234567
@@ -88,7 +88,7 @@
     --clip; a .cmd or .bat CMD is refused when an argument holds a cmd
     metacharacter, which cmd.exe would act on.
 
-    Environment (tests): JB_SECRETS_DIR, JB_SECRETS_CONFIG, JB_GPG, JB_AGE.
+    Environment (tests): JRX_SECRETS_DIR, JRX_SECRETS_CONFIG, JRX_GPG, JRX_AGE.
 #>
 
 Set-StrictMode -Version 3.0
@@ -103,12 +103,12 @@ function Write-JbSecretError {
 # --- places ------------------------------------------------------------------
 
 function Get-JbSecretDir {
-    if ($env:JB_SECRETS_DIR) { return $env:JB_SECRETS_DIR }
+    if ($(if ($env:JRX_SECRETS_DIR) { $env:JRX_SECRETS_DIR } else { $env:JB_SECRETS_DIR })) { return $(if ($env:JRX_SECRETS_DIR) { $env:JRX_SECRETS_DIR } else { $env:JB_SECRETS_DIR }) }
     Join-Path $env:LOCALAPPDATA 'jb\secrets'
 }
 
 function Get-JbSecretConfig {
-    if ($env:JB_SECRETS_CONFIG) { return $env:JB_SECRETS_CONFIG }
+    if ($(if ($env:JRX_SECRETS_CONFIG) { $env:JRX_SECRETS_CONFIG } else { $env:JB_SECRETS_CONFIG })) { return $(if ($env:JRX_SECRETS_CONFIG) { $env:JRX_SECRETS_CONFIG } else { $env:JB_SECRETS_CONFIG }) }
     Join-Path $env:APPDATA 'jb\secrets\recipients'
 }
 
@@ -217,7 +217,7 @@ function Get-JbSecretConf {
 function Find-JbTool {
     <# .SYNOPSIS The gpg or age to run, or nothing. #>
     param([Parameter(Mandatory)][ValidateSet('gpg', 'age')][string]$Name)
-    # JB_GPG / JB_AGE set at all (even empty) is a test steering: that file,
+    # JRX_GPG / JRX_AGE set at all (even empty) is a test steering: that file,
     # or no tool when it does not exist.
     if (Test-Path -LiteralPath "Env:JB_$($Name.ToUpper())") {
         $v = (Get-Item -LiteralPath "Env:JB_$($Name.ToUpper())").Value

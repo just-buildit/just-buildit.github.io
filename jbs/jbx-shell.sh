@@ -7,13 +7,13 @@
 # the shell that ran it (jrx is the name; jbx its alias, just-bashit#308).   #
 # Instead of telling you to open a new one.                                  #
 #                                                                            #
-# Why a function: jbx runs setup-system as a child process, and no child can #
+# Why a function: jrx runs setup-system as a child process, and no child can #
 # change its parent's environment -- that is Unix, not a choice. A function  #
 # runs IN the caller's shell, so it can source what the child wrote.         #
 #                                                                            #
-# The handshake. The function exports JB_CALLER_APPLIES=1 for the child,    #
-# and JB_RELOAD_MARKER, the marker's path (jb_reload_marker below). Whatever #
-# jbx runs -- setup-system, or ANY script -- may append to that file what    #
+# The handshake. The function exports JRX_CALLER_APPLIES=1 for the child,    #
+# and JRX_RELOAD_MARKER, the marker's path (jb_reload_marker below). Whatever #
+# jrx runs -- setup-system, or ANY script -- may append to that file what    #
 # the shell now lacks, one directive per line:                               #
 #                                                                            #
 #   path DIR       put DIR first on PATH, once                               #
@@ -21,7 +21,7 @@
 #   bashrc FILE    source FILE when this shell is bash (it is bash-only)     #
 #                                                                            #
 # A third-party script writes `path` lines only, and only when the variable  #
-# is set (`[ -n "${JB_RELOAD_MARKER:-}" ] && echo "path $d" >>"$_"`):        #
+# is set (`[ -n "${JRX_RELOAD_MARKER:-${JB_RELOAD_MARKER:-}}" ] && echo "path $d" >>"$_"`):        #
 # profile and bashrc name just-runit's own files, which are written to be   #
 # sourced again (PATH entries are added once; a live ssh-agent is adopted,   #
 # never a second one started). The user's own ~/.profile is not -- Debian's #
@@ -32,7 +32,7 @@
 # started any other way (bash setup-system.sh, a script) has neither         #
 # variable, writes no marker, and prints the "open a new shell" hint         #
 # instead, so a stale marker cannot be applied to some later shell. In       #
-# PowerShell, get-jb.ps1's jbx function sets both too, with a marker of its  #
+# PowerShell, get-jb.ps1's jrx function sets both too, with a marker of its  #
 # own, and applies the `path` lines to $env:PATH.                            #
 #                                                                            #
 # POSIX sh on purpose -- no `local`, no [[ ]], no arrays -- so it works the  #
@@ -59,7 +59,8 @@ _jbx_call() {
 	rm -f "${_jbx_mark}"
 	# Its directory exists, so a script can append with a bare >>.
 	mkdir -p "${_jbx_mark%/*}" 2>/dev/null
-	JB_CALLER_APPLIES=1 JB_RELOAD_MARKER="${_jbx_mark}" command "${_jbx_name}" "$@"
+	# Both names, so a runner from before the rename still applies it.
+	JRX_CALLER_APPLIES=1 JRX_RELOAD_MARKER="${_jbx_mark}" JB_CALLER_APPLIES=1 JB_RELOAD_MARKER="${_jbx_mark}" command "${_jbx_name}" "$@" # jb-compat
 	_jbx_rc=$?
 	if [ -f "${_jbx_mark}" ]; then
 		_jbx_done=""

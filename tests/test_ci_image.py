@@ -543,6 +543,82 @@ class TestTheBaseSource(_Tree):
                          sorted(f"{REG}/{b}" for b in BASES.split()))
 
 
+class TestTheInstallerMovedRepository(_Tree):
+    """#346: the installer's releases moved from just-bashit to just-runit.
+
+    An adopter's pin still names a just-bashit release (v0.9.0, v0.10.0) when
+    the re-vendor lands, and that re-vendor makes every base owe a rebuild
+    from the PINNED inputs. just-runit has no such release, so the rebuild
+    would 404: an old pin must be replaced on an ordinary run, not only by
+    the weekly refresh.
+    """
+
+    LATEST = ("v0.21.0", "c" * 64)
+
+    def _inputs(self, version: str) -> "tuple[dict[str, str], int]":
+        """``inputs`` with no refresh on a complete pin; and how many times
+        it asked for the latest release."""
+        pin = {
+            "CI_APT_SNAPSHOT": "20261019T100052Z",
+            "CI_JB_VERSION": version,
+            "CI_JB_SHA256": "b" * 64,
+            "CI_BASE_2404": f"ubuntu:24.04@{D}",
+            "CI_BASE_2204": f"ubuntu:22.04@{D}",
+        }
+        spec = importlib.util.spec_from_file_location("ci_image_moved", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        env = {"CI_IMAGE_BASES": BASES, "HAS_PACKAGER_IMAGE": ""}
+        with patch.object(mod, "read_pin", return_value=dict(pin)), \
+                patch.object(mod, "_latest_jb",
+                             return_value=self.LATEST) as latest, \
+                patch.dict(os.environ, env):
+            out = mod.inputs(False)
+        moved = {k for k, v in pin.items() if out[k] != v}
+        self.assertLessEqual(moved, {"CI_JB_VERSION", "CI_JB_SHA256"},
+                             "only the installer may move without a refresh")
+        return out, latest.call_count
+
+    def test_a_just_bashit_pin_is_replaced_without_a_refresh(self):
+        for version in ("v0.9.0", "v0.10.0", "v0.18.0", "v0.19.0"):
+            with self.subTest(version=version):
+                out, asked = self._inputs(version)
+                self.assertEqual(
+                    (out["CI_JB_VERSION"], out["CI_JB_SHA256"]), self.LATEST)
+                self.assertEqual(asked, 1)
+
+    def test_a_just_runit_pin_is_kept(self):
+        """Or every rebuild would move the installer, and pin nothing."""
+        for version in ("v0.20.0", "v0.20.1", "v1.0.0"):
+            with self.subTest(version=version):
+                out, asked = self._inputs(version)
+                self.assertEqual(
+                    (out["CI_JB_VERSION"], out["CI_JB_SHA256"]),
+                    (version, "b" * 64))
+                self.assertEqual(asked, 0)
+
+    def test_both_images_fetch_what_the_pin_hashed(self):
+        """ci-image.py hashes JB_REPO's JB_ASSET; each Dockerfile spells the
+        same download out again, and then runs a path inside it."""
+        spec = importlib.util.spec_from_file_location("ci_image_urls", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        url = (f"https://github.com/{mod.JB_REPO}/releases/download/"
+               "${JB_VERSION}/" + mod.JB_ASSET)
+        package = mod.JB_ASSET.replace(".tar.gz", "").replace("-", "_")
+        packager = DOCKERFILE.parent / "packager.Dockerfile"
+        for f in (DOCKERFILE, packager):
+            with self.subTest(file=f.name):
+                code = " ".join(_instructions(f.read_text(encoding="utf-8")))
+                self.assertEqual(
+                    re.findall(r"https://github\.com/[^\"]+", code), [url])
+                self.assertEqual(
+                    re.findall(r"/tmp/jb/(src/\S+)", code),
+                    [f"src/{package}/install-deps.sh"])
+
+
 class TestPerBaseSourceHash(_Tree):
     """#3712: each base's hash reads its own groups, through one declaration."""
 
@@ -968,9 +1044,9 @@ class TestTheDockerfile(unittest.TestCase):
         code = " ".join(_instructions(self.text))
         self.assertIn("sha256sum -c", code)
         self.assertIn("releases/download/${JB_VERSION}/", code)
-        for banned in ("get-jb.sh", "jbx install-deps"):
+        for banned in ("get-jb.sh", "jrx install-deps", "jbx install-deps"):
             self.assertNotIn(banned, code,
-                             "jbx resolves install-deps at run time: pinning "
+                             "jrx resolves install-deps at run time: pinning "
                              "it pins nothing")
 
     def test_every_apt_get_is_bounded(self):

@@ -188,16 +188,16 @@
 
   <h2>Then use it</h2>
   <div class="code-block">
-    <pre><code>jbx just-bashit:logging log "hello"   # run a bash lib function
-jbx install-deps -s apt               # resolved via aliases.toml
-jbx gh:user/repo/tool.sh run          # any GitHub raw script
-jbx https://example.com/tool.py --arg # any HTTPS script</code></pre>
+    <pre><code>jrx just-runit:logging log "hello"    # run a bash lib function
+jrx install-deps -s apt               # resolved via aliases.toml
+jrx gh:user/repo/tool.sh run          # any GitHub raw script
+jrx https://example.com/tool.py --arg # any HTTPS script</code></pre>
     <button class="copy-btn" aria-label="Copy to clipboard">copy</button>
   </div>
 
   <h2>Learn more</h2>
   <ul>
-    <li><a href="https://github.com/just-buildit/just-bashit">just-bashit</a> — proven bash scripts and tools</li>
+    <li><a href="https://github.com/just-buildit/just-runit">just-runit</a> — proven bash scripts and tools</li>
     <li><a href="https://github.com/just-buildit/just-makeit">just-makeit</a> — Python C extensions out-of-the-box</li>
     <li><a href="https://github.com/just-buildit/just-buildit">just-buildit</a> — zero-dep PEP 517 build backend for C extensions</li>
     <li><a href="https://github.com/just-buildit">github.com/just-buildit</a> — full org overview</li>
@@ -205,8 +205,8 @@ jbx https://example.com/tool.py --arg # any HTTPS script</code></pre>
 
   <h2>What lives here</h2>
   <ul>
-    <li><a href="get-jb.sh"><code>get-jb.sh</code></a> — installs <code>jb</code> / <code>jbx</code> to <code>~/.local/bin</code> (Linux, macOS, WSL)</li>
-    <li><a href="get-jb.ps1"><code>get-jb.ps1</code></a> — installs a native PowerShell <code>jbx</code> on Windows</li>
+    <li><a href="get-jb.sh"><code>get-jb.sh</code></a> — installs <code>just-runit</code> / <code>jrx</code> to <code>~/.local/bin</code> (Linux, macOS, WSL)</li>
+    <li><a href="get-jb.ps1"><code>get-jb.ps1</code></a> — installs a native PowerShell <code>jrx</code> on Windows</li>
     <li><a href="aliases.toml"><code>aliases.toml</code></a> — default-namespace alias manifest</li>
     <li><a href="standard.mk"><code>standard.mk</code></a> — the shared Makefile every just-buildit and doppler-dsp repo vendors</li>
   </ul>

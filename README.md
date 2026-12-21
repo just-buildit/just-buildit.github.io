@@ -4,14 +4,14 @@ Org-pages root for [github.com/just-buildit](https://github.com/just-buildit).
 
 Serves the small static resources the toolchain depends on:
 
-- `get-jb.sh` — installs `jbx` (the universal entrypoint) on Linux, macOS and
+- `get-jb.sh` — installs `jrx` (the universal entrypoint) on Linux, macOS and
     WSL
-- `get-jb.ps1` — installs the native PowerShell `jbx` on Windows: no bash, Git
+- `get-jb.ps1` — installs the native PowerShell `jrx` on Windows: no bash, Git
     for Windows or MSYS2
-- `aliases.toml` — default-namespace alias manifest read by `jbx`
+- `aliases.toml` — default-namespace alias manifest read by `jrx`
 - `standard.mk` — the cross-org Makefile standard, vendored by every repo in
     `just-buildit` and `doppler-dsp`
-- (eventually) `get-just-makeit.sh`, `get-just-bashit.sh`, `get-just-buildit.sh`
+- (eventually) `get-just-makeit.sh`, `get-just-buildit.sh`
 - `index.html` — minimal landing page
 
 ## Using `standard.mk`

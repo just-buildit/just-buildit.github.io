@@ -240,3 +240,43 @@ function Test-JbElevated {
     ([Security.Principal.WindowsPrincipal]$id).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
+
+function Join-JbCommandLine {
+    <#
+    .SYNOPSIS
+        Quote ARGUMENTS into one Windows command line, each one arriving as
+        one argument in the child.
+    .DESCRIPTION
+        Start-Process -ArgumentList joins an array with spaces and quotes
+        nothing, so "C:\Program Files (x86)\..." reaches the child as
+        "C:\Program" and the rest. Pass this function's string as the whole
+        -ArgumentList instead.
+
+        The quoting is the one CommandLineToArgvW and the C runtime undo: an
+        argument with no space, tab or quote (and not empty) is left bare;
+        any other is wrapped in quotes, each embedded quote becomes \", and
+        backslashes are doubled only where a quote follows them, the closing
+        one included, so a path ending in \ still ends in \.
+    .EXAMPLE
+        Join-JbCommandLine 'modify', '--installPath', 'C:\Program Files\VS'
+        # modify --installPath "C:\Program Files\VS"
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][AllowEmptyString()][string[]]$Argument)
+    $parts = foreach ($a in $Argument) {
+        if ($a -and $a -notmatch '[\s"]') { $a; continue }
+        $sb = [Text.StringBuilder]::new('"')
+        $bs = 0
+        foreach ($c in $a.ToCharArray()) {
+            if ($c -eq '\') { $bs++; continue }
+            if ($c -eq '"') { [void]$sb.Append([char]'\', 2 * $bs + 1) }
+            elseif ($bs) { [void]$sb.Append([char]'\', $bs) }
+            $bs = 0
+            [void]$sb.Append($c)
+        }
+        [void]$sb.Append([char]'\', 2 * $bs).Append('"')
+        $sb.ToString()
+    }
+    $parts -join ' '
+}

@@ -1,7 +1,7 @@
 #!/bin/bash
 # ############################################################################
 # EXECUTABLE: update-path.sh                                                 #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # Put ~/.local/bin on PATH for good, in every shell this user has. That is   #
 # where get-jb.sh installs jbx and where tools such as just-makeit's `jm`,   #
@@ -15,7 +15,7 @@
 # registry; there is no bash there.)                                         #
 #                                                                            #
 # An rc file is left alone when it already has an uncommented line naming   #
-# .local/bin, or sources just-bashit's own bashrc.sh or profile.sh (which    #
+# .local/bin, or sources just-runit's own bashrc.sh or profile.sh (which    #
 # put it on PATH): a user's own line is never rewritten. Otherwise a marked  #
 # block is appended, and a later run finds it and changes nothing.           #
 #                                                                            #
@@ -63,7 +63,7 @@ _up_block() {
 }
 
 # _up_covered FILE -- the first line of FILE that already puts the directory
-# on PATH (an uncommented line naming it, or sourcing just-bashit's
+# on PATH (an uncommented line naming it, or sourcing just-runit's
 # bashrc.sh / profile.sh), with its number; nothing when there is none.
 _up_covered() {
 	local line n=0 name="${_UP_DIR#"${HOME}"/}"
@@ -74,7 +74,7 @@ _up_covered() {
 		[[ ${line} =~ ^[[:space:]]*# ]] && continue
 		if [[ ${line} == *"${name}"* ||
 			${line} == *just-bashit/bashrc.sh* ||
-			${line} == *just-bashit/profile.sh* ]]; then
+			${line} == *just-runit/profile.sh* ]]; then
 			printf '%s: %s\n' "${n}" "${line}"
 			return 0
 		fi
@@ -86,7 +86,7 @@ _up_rc() {
 	local file="$1" shown covered
 	shown="$(_up_tilde "${file}")"
 	if [[ -f ${file} ]] && grep -qxF "${_UP_BEGIN}" "${file}"; then
-		_up_say "${shown}: already has the just-bashit block -- unchanged"
+		_up_say "${shown}: already has the just-runit block -- unchanged"
 		return 0
 	fi
 	covered="$(_up_covered "${file}")"

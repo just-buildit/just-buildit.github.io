@@ -283,7 +283,7 @@ function Get-JbProfileBlock {
         '# Written by get-jb.ps1 (https://just-buildit.github.io/get-jb.ps1);'
         '# re-run it to refresh this block, or delete the block to remove jbx.'
     )
-    foreach ($name in 'jbx', 'just-runit') {
+    foreach ($name in 'jrx', 'jbx', 'just-runit') {
         # Pipeline input reaches the runner only when there is some: a bare
         # `$input | & ...` would also close the script's stdin, and a script
         # that prompts (jbx secret set) would read an empty one.

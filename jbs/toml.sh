@@ -1,9 +1,9 @@
 #!/bin/bash
 # ############################################################################
 # LIBRARY: toml.sh                                                           #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
-# Pure-bash parser for the TOML subset used by just-bashit dependency files:#
+# Pure-bash parser for the TOML subset used by just-runit dependency files:#
 #   [group.pm] sections with packages = [...] and cmd = [...] arrays.       #
 # All parse functions read from stdin.                                       #
 # ############################################################################
@@ -154,6 +154,195 @@ toml_get_array() {
 			fi
 		fi
 	done
+
+}
+
+# ---------------------------------------------------------------------------
+# toml_records
+#
+# The general reader: every key of a TOML document, as records a caller can
+# validate and apply, where the readers above each answer one question about
+# a dependency file. The bash twin of Read-JbToml in toml.ps1; setup-system
+# reads a machine file through each, and a test holds them to one key set.
+#
+# Pure bash, like the rest of this file: setup-system reads a machine file
+# before its deps step has installed awk on a box that ships none.
+# ---------------------------------------------------------------------------
+
+# _toml_code LINE -- LINE without its comment: from the first # outside a
+# quoted string. Quotes are "..." (with \" escapes) and '...'.
+_toml_code() {
+	local line="$1" out="" c q="" i
+	for ((i = 0; i < ${#line}; i++)); do
+		c="${line:i:1}"
+		if [[ -n ${q} ]]; then
+			out+="${c}"
+			if [[ ${c} == "\\" && ${q} == '"' ]]; then
+				out+="${line:i+1:1}"
+				i=$((i + 1))
+			elif [[ ${c} == "${q}" ]]; then
+				q=""
+			fi
+			continue
+		fi
+		case "${c}" in
+		'#') break ;;
+		'"' | "'") q="${c}" ;;
+		esac
+		out+="${c}"
+	done
+	printf '%s' "${out}"
+}
+
+# _toml_trim TEXT -- TEXT without leading and trailing whitespace.
+_toml_trim() {
+	local t="$1"
+	t="${t#"${t%%[![:space:]]*}"}"
+	printf '%s' "${t%"${t##*[![:space:]]}"}"
+}
+
+# _toml_unquote TEXT -- a "basic" or 'literal' string's contents; anything
+# else as it is.
+_toml_unquote() {
+	local t="$1"
+	if [[ ${t} == \"*\" && ${#t} -ge 2 ]]; then
+		t="${t:1:${#t}-2}"
+		printf '%s' "${t//\\\"/\"}"
+	elif [[ ${t} == \'*\' && ${#t} -ge 2 ]]; then
+		printf '%s' "${t:1:${#t}-2}"
+	else
+		printf '%s' "${t}"
+	fi
+}
+
+# _toml_header TEXT -- a table header's name (inside the brackets), its
+# dot-separated segments unquoted and joined by dots: a."b c" is a.b c.
+_toml_header() {
+	local text="$1" seg="" out="" c q="" i
+	for ((i = 0; i < ${#text}; i++)); do
+		c="${text:i:1}"
+		if [[ -n ${q} ]]; then
+			[[ ${c} == "${q}" ]] && q="" || seg+="${c}"
+			continue
+		fi
+		case "${c}" in
+		'"' | "'") q="${c}" ;;
+		.)
+			out+="$(_toml_trim "${seg}")."
+			seg=""
+			;;
+		*) seg+="${c}" ;;
+		esac
+	done
+	printf '%s' "${out}$(_toml_trim "${seg}")"
+}
+
+toml_records() {
+
+	local HELP
+	IFS= read -r -d '' HELP <<-'EOF' || true
+		Usage: toml_records   (stdin: TOML content)
+
+		  Print every key of the document, one record per line:
+
+		    TABLE<TAB>KEY<TAB>KIND<TAB>VALUE
+
+		  TABLE is the header's dotted name, quotes removed ("" before the
+		  first header); KEY is unquoted. KIND is s for a string, a for one
+		  element of an array (one record each, in order), e for an empty
+		  array, and r for anything else (a number, a boolean), its text as
+		  written. Comments and blank lines produce nothing; CRLF is read as
+		  LF.
+
+		  A line that is neither a header nor KEY = VALUE, an array of tables
+		  ([[x]]), or an array that never closes is an error: it is named on
+		  stderr with its line number, and the status is 1.
+
+		Options:
+		  -h  Show this message and exit.
+
+		Examples:
+		  printf '[git]\n"pull.rebase" = "true"\n' | toml_records
+		  # git<TAB>pull.rebase<TAB>s<TAB>true
+		  printf '[setup]\nskip = ["pwsh", "claude"]\n' | toml_records
+		  # setup<TAB>skip<TAB>a<TAB>pwsh
+		  # setup<TAB>skip<TAB>a<TAB>claude
+	EOF
+
+	local OPTARG="" OPTIND=0
+	while getopts ":h" option; do
+		case $option in
+		h)
+			echo "${HELP}"
+			return 0
+			;;
+		\?)
+			echo "Invalid option: -${OPTARG}"
+			echo "${HELP}"
+			return 1
+			;;
+		esac
+	done
+	shift "$((OPTIND - 1))"
+
+	local raw line table="" key value n=0 pending="" pending_key="" start=0
+	local re_key='^("[^"]*"|'"'"'[^'"'"']*'"'"'|[A-Za-z0-9_.-]+)[[:space:]]*=[[:space:]]*(.*)$'
+	while IFS= read -r raw || [[ -n ${raw} ]]; do
+		n=$((n + 1))
+		line="$(_toml_code "${raw%$'\r'}")"
+		if [[ -n ${pending_key} ]]; then
+			pending+=" ${line}"
+			[[ ${line} == *\]* ]] || continue
+			line="${pending}"
+			key="${pending_key}"
+			pending_key=""
+		else
+			line="$(_toml_trim "${line}")"
+			[[ -z ${line} ]] && continue
+			if [[ ${line} == '[['* ]]; then
+				printf 'toml: line %d: an array of tables (%s) is not supported\n' \
+					"${n}" "${line}" >&2
+				return 1
+			fi
+			if [[ ${line} == '['*']' ]]; then
+				table="$(_toml_header "${line:1:${#line}-2}")"
+				continue
+			fi
+			if [[ ! ${line} =~ ${re_key} ]]; then
+				printf 'toml: line %d: not a table header or KEY = VALUE: %s\n' \
+					"${n}" "${line}" >&2
+				return 1
+			fi
+			key="$(_toml_unquote "${BASH_REMATCH[1]}")"
+			value="$(_toml_trim "${BASH_REMATCH[2]}")"
+			if [[ ${value} == '['* && ${value} != *']'* ]]; then
+				pending_key="${key}"
+				pending="${value}"
+				start=${n}
+				continue
+			fi
+			line="${value}"
+		fi
+		value="$(_toml_trim "${line}")"
+		if [[ ${value} == '['* ]]; then
+			local inner="${value#\[}" got=0 el
+			inner="${inner%%\]*}"
+			while IFS= read -r el; do
+				printf '%s\t%s\ta\t%s\n' "${table}" "${key}" "${el}"
+				got=1
+			done < <(toml_strings "${inner}")
+			[[ ${got} -eq 1 ]] || printf '%s\t%s\te\t\n' "${table}" "${key}"
+		elif [[ ${value} == \"* || ${value} == \'* ]]; then
+			printf '%s\t%s\ts\t%s\n' "${table}" "${key}" "$(_toml_unquote "${value}")"
+		else
+			printf '%s\t%s\tr\t%s\n' "${table}" "${key}" "${value}"
+		fi
+	done
+	if [[ -n ${pending_key} ]]; then
+		printf 'toml: line %d: the array %s never closes\n' "${start}" "${pending_key}" >&2
+		return 1
+	fi
+	return 0
 
 }
 

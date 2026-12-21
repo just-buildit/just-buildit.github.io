@@ -1,7 +1,7 @@
 #!/bin/bash
 # ############################################################################
 # EXECUTABLE: runner-host.sh                                                 #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # Turn a Mac into a GitHub Actions runner host that runs every job in a      #
 # throwaway Tart VM. One clean image, one VM per job, destroyed after. The   #

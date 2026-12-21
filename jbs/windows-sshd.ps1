@@ -149,7 +149,7 @@ $ErrorActionPreference = 'Stop'
 # caller can still capture or silence. The preference makes it visible.
 $InformationPreference = 'Continue'
 
-$BlockBegin = '# >>> managed by just-bashit windows-sshd.ps1 >>>'
+$BlockBegin = '# >>> managed by just-runit windows-sshd.ps1 >>>'
 $BlockEnd = '# <<< just-bashit <<<'
 
 # ---------------------------------------------------------------------------

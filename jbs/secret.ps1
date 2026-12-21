@@ -366,7 +366,7 @@ function Get-JbWhy {
     "$Backend could not $Op '$Name'" + $(if ($why) { ": $why" } else { '' })
 }
 
-$script:JbDpapiEntropy = [Text.Encoding]::UTF8.GetBytes('just-bashit secret v1')
+$script:JbDpapiEntropy = [Text.Encoding]::UTF8.GetBytes('just-runit secret v1')
 
 function Protect-JbDpapi {
     <# .SYNOPSIS The DPAPI blob for Bytes, bound to the current user. #>

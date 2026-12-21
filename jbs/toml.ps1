@@ -40,6 +40,12 @@
 
 Set-StrictMode -Version Latest
 
+# The package-manager table names a manifest may use: [GROUP.PM]. The same
+# list as toml.sh's TOML_KNOWN_PMS, which a test holds this to. install-deps
+# reads only winget here; setup-system needs the rest to accept a machine
+# file written for every OS.
+$script:JbTomlKnownPms = @('apt', 'pacman', 'brew', 'dnf', 'zypper', 'apk', 'winget')
+
 # The separator between table-path segments in a document key. A control
 # character: legal in no bare or quoted TOML key a repo here would write.
 $script:JbTomlSep = [string][char]0x1F
@@ -144,6 +150,11 @@ function Read-JbToml {
         A TOML file.
     .PARAMETER Text
         TOML text, used instead of a file.
+    .PARAMETER Strict
+        Throw on a line that is neither a header nor KEY = VALUE, on an
+        array of tables, and on an array that never closes, naming the line,
+        as toml.sh's toml_records refuses them. Without it such lines are
+        skipped, as install-deps has always read a manifest.
     .EXAMPLE
         Read-JbToml -Text "[dev.apt]`npackages = ['git']"
     #>
@@ -151,7 +162,8 @@ function Read-JbToml {
     [OutputType([System.Collections.Specialized.OrderedDictionary])]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Path')][string]$Path,
-        [Parameter(Mandatory, ParameterSetName = 'Text')][string]$Text
+        [Parameter(Mandatory, ParameterSetName = 'Text')][string]$Text,
+        [switch]$Strict
     )
     if ($PSCmdlet.ParameterSetName -eq 'Path') {
         $Text = Get-Content -LiteralPath $Path -Raw
@@ -161,7 +173,10 @@ function Read-JbToml {
     # Lines of an array whose closing bracket has not arrived yet.
     $pendingKey = $null
     $pending = ''
+    $n = 0
+    $start = 0
     foreach ($raw in ($Text -split "`r?`n")) {
+        $n++
         $line = Get-JbTomlCodePart -Line $raw
         if ($null -ne $pendingKey) {
             $pending += ' ' + $line
@@ -173,6 +188,9 @@ function Read-JbToml {
         }
         $line = $line.Trim()
         if ($line -eq '') { continue }
+        if ($Strict -and $line.StartsWith('[[')) {
+            throw "toml: line ${n}: an array of tables ($line) is not supported"
+        }
         if ($line -match '^\[([^\[].*)\]$') {
             $table = ConvertTo-JbTomlKey -Segment (Split-JbTomlHeader -Text $Matches[1])
             if (-not $doc.Contains($table)) { $doc[$table] = [ordered]@{} }
@@ -187,13 +205,19 @@ function Read-JbToml {
                 } else {
                     $pendingKey = $key
                     $pending = $value
+                    $start = $n
                 }
             } elseif ($value.StartsWith('"')) {
                 $doc[$table][$key] = @(Read-JbTomlString -Text $value)[0]
             } else {
                 $doc[$table][$key] = $value
             }
+        } elseif ($Strict) {
+            throw "toml: line ${n}: not a table header or KEY = VALUE: $line"
         }
+    }
+    if ($Strict -and $null -ne $pendingKey) {
+        throw "toml: line ${start}: the array $pendingKey never closes"
     }
     $doc
 }

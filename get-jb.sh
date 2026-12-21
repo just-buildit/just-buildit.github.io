@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ############################################################################
 # SCRIPT: get-jb.sh                                                          #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # Installs just-runit (alias: jbx) to ~/.local/bin.                          #
 #                                                                             #
@@ -35,7 +35,7 @@ _jb_install() {
 
 	local INSTALL_DIR="${HOME}/.local/bin"
 	local RAW_BASE
-	# Pages CDN mirror of src/just_bashit/ (not rate-limited raw.github).
+	# Pages CDN mirror of src/just_runit/ (not rate-limited raw.github).
 	RAW_BASE="https://just-buildit.github.io/jbs"
 	local RUNIT_URL="${RAW_BASE}/just-runit"
 
@@ -141,10 +141,12 @@ _jb_install() {
 	# runner is `just-runit` and `jbx`. Both aliases are pruned above on
 	# upgrade, so a box that installed them before stops carrying them.
 
-	# -- jbx symlink (runner shorthand, always created) -----------------------
+	# -- jrx and jbx symlinks (runner shorthand, always created) --------------
+	# jrx is the name; jbx is kept so existing calls work (just-bashit#308).
 
+	ln -sf just-runit "${INSTALL_DIR}/jrx"
 	ln -sf just-runit "${INSTALL_DIR}/jbx"
-	_jb_ok "jbx -> just-runit"
+	_jb_ok "jrx, jbx -> just-runit"
 
 	# -- PATH ------------------------------------------------------------------
 
@@ -161,7 +163,7 @@ _jb_install() {
 	else
 		_jb_ok "${INSTALL_DIR} already in PATH"
 	fi
-	if ! "${INSTALL_DIR}/just-runit" -n just-bashit:update-path; then
+	if ! "${INSTALL_DIR}/just-runit" -n just-runit:update-path; then
 		_jb_warn "PATH was not persisted for new shells; run: jbx update-path"
 	fi
 
@@ -205,7 +207,7 @@ _jb_install() {
 	else
 		_jb_say "installing uv (Python PEP 723 support)"
 		local uv_dir
-		if uv_dir="$("${INSTALL_DIR}/just-runit" -n just-bashit:pkg install-uv)" &&
+		if uv_dir="$("${INSTALL_DIR}/just-runit" -n just-runit:pkg install-uv)" &&
 			[[ -n ${uv_dir} ]]; then
 			if [[ ":${PATH}:" != *":${uv_dir}:"* ]]; then
 				export PATH="${uv_dir}:${PATH}"
@@ -224,7 +226,7 @@ _jb_install() {
 	printf '\n%b\n\n' "${GREEN}${BOLD}  just-runit is ready.${RESET}"
 	printf '  %bjust-runit -h%b                              show help\n' \
 		"${BOLD}" "${RESET}"
-	printf '  %bjbx just-bashit:datetime iso-8601-basic%b     quick test\n\n' \
+	printf '  %bjbx just-runit:datetime iso-8601-basic%b     quick test\n\n' \
 		"${BOLD}" "${RESET}"
 
 }

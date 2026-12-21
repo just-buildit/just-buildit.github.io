@@ -1,7 +1,7 @@
 #!/bin/bash
 # ############################################################################
 # EXECUTABLE: setup-system.sh                                                #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # One command to take a freshly installed machine to a working one: system   #
 # packages, shell configuration, ssh, git defaults, and dev tooling. Every   #
@@ -12,7 +12,7 @@ IFS=$'\n\t'
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Pages CDN mirror of src/just_bashit/ — used only when a sibling asset is
+# Pages CDN mirror of src/just_runit/ — used only when a sibling asset is
 # missing, i.e. when this script was fetched standalone by jbx.
 _JBS_BASE="${JB_JBS_BASE:-https://just-buildit.github.io/jbs}"
 
@@ -38,6 +38,40 @@ _STEPS_ALL_STR="$(
 # resolved under Main, which drops it from this list there.
 _STEPS_OPT_IN_STR="certs sshd"
 
+# A machine file is a bootstrap.toml (just-runit#2): setup-system's settings
+# under [tools.setup-system], the table a repo's bootstrap.toml already uses
+# for steps, and packages as ordinary [GROUP.PM] groups that install-deps
+# installs. What setup-system's own tables may hold, "TABLE KEY KIND" with
+# KIND string or array, is THE declaration: the loader validates against it,
+# --init writes from it, and setup-system.ps1 holds the same rows, compared
+# by a test. `*` as a KEY is any key. A key not matched is refused by name,
+# and so is a table bootstrap.toml has no place for: a typo must never
+# quietly mean "the default".
+_MACHINE_KEYS=(
+	"tools.setup-system source string"
+	"tools.setup-system steps array"
+	"tools.setup-system skip array"
+	"tools.setup-system key_name string"
+	"tools.setup-system github_user string"
+	"tools.setup-system sshd_allow string"
+	"tools.setup-system.git * string"
+)
+
+# The git step's defaults, "KEY|VALUE": set only where the user has none.
+# A machine file's [git] replaces a value here or adds a key. core.editor is
+# resolved when the step runs, from $EDITOR.
+_GIT_DEFAULTS=(
+	"init.defaultBranch|main"
+	"pull.rebase|true"
+	"rebase.autoStash|true"
+	"push.default|simple"
+	"push.autoSetupRemote|true"
+	"fetch.prune|true"
+	"diff.colorMoved|zebra"
+	"color.ui|auto"
+	"core.editor|"
+)
+
 DRY_RUN=0
 VERBOSE=0
 ASSUME_YES=0
@@ -51,9 +85,18 @@ SSHD_ALLOW=""
 TEMPLATE=""
 TEMPLATE_PATH="-"
 OS_UPGRADE_NOPASS=0
+# The machine file named on the command line (a path or a URL), and what
+# --init writes ("-" for stdout).
+MACHINE_FILE=""
+INIT_PATH=""
+# What a machine file set; the M_*_SET flags tell an empty value from none.
+# M_GROUPS is 1 when it declares package groups for install-deps.
+M_STEPS="" M_STEPS_SET=0 M_SKIP="" M_SKIP_SET=0
+M_GIT=()
+M_GROUPS=0
 
 read -r -d '' HELP <<-'EOF' || true
-	Usage: setup-system.sh [OPTIONS]
+	Usage: setup-system.sh [OPTIONS] [MACHINE.toml]
 
 	  Configure a fresh machine. Runs every step below unless told otherwise,
 	  and every step is safe to re-run — nothing is duplicated or clobbered.
@@ -139,9 +182,21 @@ read -r -d '' HELP <<-'EOF' || true
 	                             A .ps1 PATH, or stdout when called from
 	                             PowerShell, gets profile-template.ps1.
 
+	       --init [PATH]         Write a machine file holding today's
+	                             defaults to PATH (or stdout), to edit.
+
+	Machine file: MACHINE.toml (a path or a URL), else
+	${XDG_CONFIG_HOME:-~/.config}/just-runit/setup.toml when it exists.
+	It is a bootstrap.toml: settings under [tools.setup-system] (steps,
+	skip, key_name, github_user, sshd_allow), git defaults under
+	[tools.setup-system.git], and package groups the deps step installs.
+	A flag beats the file, and the file beats the defaults. An empty file
+	changes nothing; an unknown table or key is refused.
+
 	Default steps: all of them except certs and sshd; on native Windows,
-	all but certs. To restrict the default set, declare steps = [...]
-	under [tools.setup-system] in bootstrap.toml.
+	all but certs. A repo can also restrict the default set: steps = [...]
+	under [tools.setup-system] in its bootstrap.toml (the machine file and
+	-s both win over it).
 
 	Examples:
 	  setup-system.sh --dry-run           # see the whole plan, touch nothing
@@ -212,20 +267,37 @@ while [[ $# -gt 0 ]]; do
 			shift
 		fi
 		;;
+	--init)
+		if [[ $# -gt 1 && "${2}" != -* ]]; then
+			INIT_PATH="${2}"
+			shift 2
+		else
+			INIT_PATH="-"
+			shift
+		fi
+		;;
 	--)
-		# End of options (gh-248). setup-system takes no positional, so
-		# nothing may follow.
+		# End of options (gh-248): at most the machine file may follow.
 		shift
-		if [[ $# -gt 0 ]]; then
-			echo "Unexpected argument: $1" >&2
+		if [[ $# -gt 1 || (-n ${MACHINE_FILE} && $# -gt 0) ]]; then
+			echo "Unexpected argument: ${!#}" >&2
 			echo "${HELP}" >&2
 			exit 1
 		fi
+		[[ $# -eq 1 ]] && MACHINE_FILE="$1" && shift
 		;;
-	*)
+	-*)
 		echo "Invalid option: $1" >&2
 		echo "${HELP}" >&2
 		exit 1
+		;;
+	*)
+		if [[ -n ${MACHINE_FILE} ]]; then
+			echo "Unexpected argument: $1 (one machine file only)" >&2
+			exit 1
+		fi
+		MACHINE_FILE="$1"
+		shift
 		;;
 	esac
 done
@@ -414,14 +486,14 @@ _source_line() {
 		_info "already sourced from ${file}"
 		return 0
 	fi
-	_reload_because "${file##*/} now sources just-bashit"
+	_reload_because "${file##*/} now sources just-runit"
 	if [[ ${DRY_RUN} -eq 1 ]]; then
 		_info "would append to ${file}: ${line}"
 		return 0
 	fi
 	_info "appending source line to ${file}"
 	add-line '' "${file}" >/dev/null
-	add-line '# just-bashit — configuration installed by setup-system' \
+	add-line '# just-runit — configuration installed by setup-system' \
 		"${file}" >/dev/null
 	add-line "${line}" "${file}" >/dev/null
 }
@@ -806,6 +878,14 @@ step_deps() {
 		ok=0
 	rm -f "${baseline}"
 
+	# The machine file's package groups: it is a bootstrap.toml, so it goes
+	# to install-deps as it is, the same call as the baseline's.
+	if [[ ${M_GROUPS} -eq 1 ]]; then
+		_install_manifest "${installer}" "${_machine_path}" "${_machine_path}" ||
+			ok=0
+		done_list="${done_list} + ${_machine_path}"
+	fi
+
 	local deps_file=""
 	deps_file="$(_find_bootstrap_toml)" || exit 1
 	if [[ -n ${deps_file} ]]; then
@@ -1165,7 +1245,7 @@ _osup_cmd() {
 _osup_script() {
 	cat <<-EOF
 		#!/bin/sh
-		# jb-os-upgrade -- written by just-bashit setup-system
+		# jb-os-upgrade -- written by just-runit setup-system
 		# --os-upgrade-no-pass. Upgrades the OS packages ($1),
 		# non-interactively. Never reboots. Takes no arguments.
 		set -eu
@@ -1648,7 +1728,7 @@ _macos_github_identity() {
 			!skip
 			END { if (skip) exit 3 }' "${cfg}")" || rc=$?
 		if [[ ${rc} -eq 3 ]]; then
-			_warn "${cfg} has an unpaired just-bashit marker -- leaving it; fix the markers and re-run"
+			_warn "${cfg} has an unpaired just-runit marker -- leaving it; fix the markers and re-run"
 			return 0
 		elif [[ ${rc} -ne 0 ]]; then
 			_warn "could not read ${cfg} -- leaving it"
@@ -1924,8 +2004,8 @@ step_sshd() {
 # test writes the drop-in into a scratch directory, checks it with a stub
 # sshd and serves the keys itself.
 # ---------------------------------------------------------------------------
-_SSHD_MAC_DROPIN_NAME="050-just-bashit.conf"
-_SSHD_MAC_DROPIN="# just-bashit setup-system: key-only ssh login. Delete this file to undo.
+_SSHD_MAC_DROPIN_NAME="050-just-runit.conf"
+_SSHD_MAC_DROPIN="# just-runit setup-system: key-only ssh login. Delete this file to undo.
 PasswordAuthentication no
 KbdInteractiveAuthentication no"
 
@@ -2262,17 +2342,10 @@ step_git() {
 	fi
 
 	# key|value — a separator that cannot appear in a git config key.
-	local pairs=(
-		"init.defaultBranch|main"
-		"pull.rebase|true"
-		"rebase.autoStash|true"
-		"push.default|simple"
-		"push.autoSetupRemote|true"
-		"fetch.prune|true"
-		"diff.colorMoved|zebra"
-		"color.ui|auto"
-		"core.editor|${EDITOR:-vi}"
-	)
+	local pairs=()
+	while IFS= read -r pair; do
+		pairs+=("${pair}")
+	done < <(_git_pairs)
 	local pair key value current set_count=0
 	for pair in "${pairs[@]}"; do
 		key="${pair%%|*}"
@@ -2293,6 +2366,29 @@ step_git() {
 	_git_identity user.email "${GIT_AUTHOR_EMAIL:-}" "your email" &&
 		who_count=$((who_count + 1))
 	_result "git:     ok (${set_count} default(s) set, ${who_count} identity value(s) set)"
+}
+
+# _git_pairs -- the git step's "KEY|VALUE" list: _GIT_DEFAULTS, with a
+# machine file's [git] value in place of a default's and its other keys
+# after them. core.editor with no value means $EDITOR, else vi.
+_git_pairs() {
+	local d m key value found
+	for d in "${_GIT_DEFAULTS[@]}"; do
+		key="${d%%|*}"
+		value="${d#*|}"
+		for m in "${M_GIT[@]+"${M_GIT[@]}"}"; do
+			[[ ${m%%|*} == "${key}" ]] && value="${m#*|}"
+		done
+		[[ ${key} == core.editor && -z ${value} ]] && value="${EDITOR:-vi}"
+		printf '%s|%s\n' "${key}" "${value}"
+	done
+	for m in "${M_GIT[@]+"${M_GIT[@]}"}"; do
+		found=0
+		for d in "${_GIT_DEFAULTS[@]}"; do
+			[[ ${d%%|*} == "${m%%|*}" ]] && found=1
+		done
+		[[ ${found} -eq 1 ]] || printf '%s\n' "${m}"
+	done
 }
 
 # _git_identity KEY FROM_ENV LABEL — set a global identity value that is
@@ -2745,7 +2841,197 @@ if [[ -n ${TEMPLATE} ]]; then
 	exit 0
 fi
 
-# Resolve the step list: explicit -s > [tools.setup-system].steps > all.
+# ---------------------------------------------------------------------------
+# The machine file (just-runit#2).
+# ---------------------------------------------------------------------------
+
+# _machine_key TABLE KEY -- the KIND _MACHINE_KEYS gives TABLE.KEY, or
+# status 1 when it allows no such key.
+_machine_key() {
+	local row t k kind
+	for row in "${_MACHINE_KEYS[@]}"; do
+		IFS=' ' read -r t k kind <<<"${row}"
+		[[ $1 == "${t}" ]] || continue
+		[[ ${k} == '*' || ${k} == "$2" ]] || continue
+		printf '%s\n' "${kind}"
+		return 0
+	done
+	return 1
+}
+
+# _machine_table TABLE -- what bootstrap.toml has a place for: "own" for
+# setup-system's tables, "pkg" for a [GROUP.PM] group (or a package's own
+# [GROUP.PM."name"] table), "other" for [project] and another tool's
+# [tools.NAME], which their readers own. Status 1 for anything else.
+_machine_table() {
+	local t="$1" rest pm known
+	case "${t}" in
+	tools.setup-system | tools.setup-system.git) echo own ;;
+	project | tools.*) echo other ;;
+	*.*)
+		rest="${t#*.}"
+		pm="${rest%%.*}"
+		# A loop, not a match against "${TOML_KNOWN_PMS[*]}": this script's
+		# IFS joins that with newlines.
+		# shellcheck disable=SC2154  # TOML_KNOWN_PMS is toml.sh's, sourced above
+		for known in "${TOML_KNOWN_PMS[@]}"; do
+			if [[ ${pm} == "${known}" ]]; then
+				# [GROUP.PM] itself, or a package's own [GROUP.PM."name"].
+				[[ ${rest} == "${pm}" ]] && echo pkg || echo other
+				return 0
+			fi
+		done
+		return 1
+		;;
+	*) return 1 ;;
+	esac
+}
+
+# _machine_load FILE -- validate FILE and set M_* and the ssh/sshd variables
+# a flag has not. Exits on the first refusal, before any step has run.
+_machine_load() {
+	local file="$1" records t k kind v want where
+	records="$(toml_records <"${file}")" || {
+		echo "error: ${file} is not a bootstrap.toml this can read" >&2
+		exit 1
+	}
+	while IFS=$'\t' read -r t k kind v; do
+		[[ -z ${t}${k} ]] && continue
+		if [[ -z ${t} ]]; then
+			echo "error: ${file}: '${k}' is outside any table" >&2
+			exit 1
+		fi
+		if ! where="$(_machine_table "${t}")"; then
+			echo "error: ${file}: [${t}] is not a bootstrap.toml table" >&2
+			echo "       it may hold [tools.setup-system], [tools.setup-system.git]," >&2
+			echo "       [project], [tools.NAME] and [GROUP.PM] for PM in:" \
+				"$(IFS=' ' && echo "${TOML_KNOWN_PMS[*]}")" >&2
+			exit 1
+		fi
+		case "${where}" in
+		other) continue ;;
+		pkg)
+			# install-deps reads packages and cmd here, and nothing else.
+			if [[ ${k} != packages && ${k} != cmd ]]; then
+				echo "error: ${file}: [${t}] ${k} is not a package-group key (packages, cmd)" >&2
+				exit 1
+			fi
+			M_GROUPS=1
+			continue
+			;;
+		esac
+		if ! want="$(_machine_key "${t}" "${k}")"; then
+			echo "error: ${file}: [${t}] ${k} is not a setup-system setting" >&2
+			echo "       [tools.setup-system] may hold: source steps skip key_name github_user sshd_allow" >&2
+			exit 1
+		fi
+		case "${want}:${kind}" in
+		array:a | array:e | string:s) ;;
+		*)
+			[[ ${want} == array ]] && want="an array" || want="a string"
+			echo "error: ${file}: [${t}] ${k} must be ${want}" >&2
+			exit 1
+			;;
+		esac
+		case "${t}|${k}" in
+		*'|steps')
+			M_STEPS_SET=1
+			[[ ${kind} == a ]] && M_STEPS="${M_STEPS:+${M_STEPS},}${v}"
+			;;
+		*'|skip')
+			M_SKIP_SET=1
+			[[ ${kind} == a ]] && M_SKIP="${M_SKIP:+${M_SKIP},}${v}"
+			;;
+		*'|key_name') [[ -n ${KEY_NAME} ]] || KEY_NAME="${v}" ;;
+		*'|github_user') [[ -n ${SSHD_GITHUB_USER} ]] || SSHD_GITHUB_USER="${v}" ;;
+		*'|sshd_allow') [[ -n ${SSHD_ALLOW} ]] || SSHD_ALLOW="${v}" ;;
+		*'|source') ;;
+		tools.setup-system.git'|'*) M_GIT+=("${k}|${v}") ;;
+		esac
+	done <<<"${records}"
+}
+
+# _machine_init -- a machine file holding exactly today's defaults: the
+# default steps, nothing skipped, the git defaults, and the rest commented.
+_machine_init() {
+	local d steps=""
+	for d in "${_STEPS_ALL[@]}"; do
+		case " ${_STEPS_OPT_IN_STR} " in
+		*" ${d} "*) continue ;;
+		esac
+		steps="${steps:+${steps}, }\"${d}\""
+	done
+	printf '%s\n' \
+		"# setup.toml -- what \`jrx setup-system\` makes true on this machine." \
+		"# Every value here is today's default: change one, or delete it to" \
+		"# keep the default. A flag on the command line beats this file." \
+		"# It is a bootstrap.toml: \`jrx install-deps\` reads its package groups." \
+		"" "[tools.setup-system]" "steps = [${steps}]" "skip = []" \
+		"# key_name = \"$(hostname 2>/dev/null || echo box)\"   # ssh key; default: this hostname" \
+		"# github_user = \"you\"           # sshd authorizes github.com/you.keys" \
+		"# sshd_allow = \"100.64.0.0/10\"  # addresses the firewall admits to port 22" \
+		"" "[tools.setup-system.git]   # each set only where you have no value yet"
+	for d in "${_GIT_DEFAULTS[@]}"; do
+		if [[ ${d%%|*} == core.editor ]]; then
+			# shellcheck disable=SC2016  # $EDITOR is text for the reader
+			printf '# "core.editor" = "vi"   # default: $EDITOR, else vi\n'
+		else
+			printf '"%s" = "%s"\n' "${d%%|*}" "${d#*|}"
+		fi
+	done
+	printf '%s\n' "" "# Packages beyond the baseline: any [GROUP.PM] group, as in a repo." \
+		"# [machine.apt]" "# packages = [\"ripgrep\"]"
+}
+
+if [[ -n ${INIT_PATH} ]]; then
+	if [[ ${INIT_PATH} == "-" ]]; then
+		_machine_init
+	else
+		_machine_init >"${INIT_PATH}"
+		echo "wrote ${INIT_PATH}" >&2
+	fi
+	exit 0
+fi
+
+# Which machine file, if any: the one named (a URL is fetched through
+# just-runit, cached like any script), else the per-user default.
+_MACHINE_DEFAULT="${XDG_CONFIG_HOME:-${HOME}/.config}/just-runit/setup.toml"
+_machine_path=""
+if [[ -n ${MACHINE_FILE} ]]; then
+	case "${MACHINE_FILE}" in
+	*://*)
+		_runit="$(command -v just-runit || command -v jbx || true)"
+		if [[ -z ${_runit} ]]; then
+			echo "error: fetching ${MACHINE_FILE} needs just-runit on PATH" >&2
+			exit 1
+		fi
+		_machine_path="$("${_runit}" -f "${MACHINE_FILE}")" || {
+			echo "error: could not fetch ${MACHINE_FILE}" >&2
+			exit 1
+		}
+		;;
+	*)
+		if [[ ! -f ${MACHINE_FILE} ]]; then
+			echo "error: no machine file ${MACHINE_FILE}" >&2
+			exit 1
+		fi
+		_machine_path="${MACHINE_FILE}"
+		;;
+	esac
+elif [[ -f ${_MACHINE_DEFAULT} ]]; then
+	_machine_path="${_MACHINE_DEFAULT}"
+fi
+[[ -n ${_machine_path} ]] && _machine_load "${_machine_path}"
+
+# Resolve the step list: -s > the machine file > [tools.setup-system].steps
+# > all. -x likewise beats the file's skip.
+if [[ ${STEPS_EXPLICIT} -eq 0 && ${M_STEPS_SET} -eq 1 ]]; then
+	STEPS_STR="${M_STEPS}"
+	STEPS_EXPLICIT=1
+fi
+if [[ -z ${SKIP_STR} && ${M_SKIP_SET} -eq 1 ]]; then
+	SKIP_STR="${M_SKIP}"
+fi
 if [[ ${STEPS_EXPLICIT} -eq 0 ]]; then
 	_toml_steps=""
 	_steps_toml="$(_find_bootstrap_toml)" || exit 1
@@ -2791,8 +3077,20 @@ for _step in "${_step_tokens[@]+"${_step_tokens[@]}"}"; do
 	fi
 done
 
-_say "just-bashit setup-system"
+_say "just-runit setup-system"
 [[ ${DRY_RUN} -eq 1 ]] && _say "dry run — nothing will be changed"
+if [[ -n ${_machine_path} ]]; then
+	_say "machine file: ${_machine_path}"
+	_info "steps: ${STEPS_STR:-none}"
+	[[ -n ${SKIP_STR} ]] && _info "skip:  ${SKIP_STR}"
+	[[ -n ${KEY_NAME} ]] && _info "ssh key name: ${KEY_NAME}"
+	[[ -n ${SSHD_GITHUB_USER} ]] && _info "sshd github user: ${SSHD_GITHUB_USER}"
+	[[ -n ${SSHD_ALLOW} ]] && _info "sshd allow: ${SSHD_ALLOW}"
+	for _g in "${M_GIT[@]+"${M_GIT[@]}"}"; do
+		_info "git ${_g%%|*} = ${_g#*|}"
+	done
+	[[ ${M_GROUPS} -eq 1 ]] && _info "package groups: installed by the deps step"
+fi
 _log "steps:  ${STEPS_STR}"
 _log "skip:   ${SKIP_STR:-none}"
 _log "prefix: ${PREFIX}"
@@ -2856,7 +3154,7 @@ done
 if [[ ${#_RELOAD[@]} -gt 0 ]]; then
 	# Run through the `jbx` shell function (jbx-shell.sh), which exported
 	# JB_CALLER_APPLIES: tell it what to apply, in its marker, and it sources
-	# that into the very shell that ran us. Only just-bashit's own files,
+	# that into the very shell that ran us. Only just-runit's own files,
 	# which are written to be sourced again. Anything else -- a direct run, a
 	# script, a dry run -- gets the hint.
 	if [[ ${JB_CALLER_APPLIES:-0} == 1 && ${DRY_RUN} -eq 0 ]]; then

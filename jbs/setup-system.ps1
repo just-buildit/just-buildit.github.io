@@ -78,8 +78,24 @@
 
     The whole plan, nothing changed.
 
+.PARAMETER MachineFile
+    A machine file: a bootstrap.toml whose [tools.setup-system] says what
+    this machine gets (steps, skip, key_name, github_user, sshd_allow), with
+    git defaults under [tools.setup-system.git] and package groups the deps
+    step installs. Default: $HOME\.config\just-runit\setup.toml when it
+    exists. A parameter beats the file; the file beats the defaults. The
+    same file setup-system.sh reads: its steps that mean nothing here are
+    skipped, with a note. An unknown table or key is refused.
+
+.PARAMETER Init
+    Write a machine file holding today's defaults to MachineFile, or to
+    stdout, to edit.
+
 .EXAMPLE
     ./setup-system.ps1 -Steps ssh,git
+
+.EXAMPLE
+    ./setup-system.ps1 -Init $HOME\.config\just-runit\setup.toml
 
 .NOTES
     Exit status: 0 every step ok or skipped, 1 at least one step failed,
@@ -97,6 +113,8 @@
     'PSReviewUnusedParameter', '',
     Justification = 'read by the step functions through script scope')]
 param(
+    [Parameter(Position = 0)][string]$MachineFile,
+    [switch]$Init,
     [switch]$DryRun,
     [switch]$Yes,
     [string[]]$Steps,
@@ -126,7 +144,40 @@ $StepsAll = @('deps', 'folders', 'ssh', 'sshd', 'git', 'tools', 'pwsh', 'claude'
 $StepsNotHere = @{
     shell = 'bash dotfiles: native Windows has no bash to configure'
     certs = 'the WSL distro trust store: not a Windows concern'
+    gh    = 'gh is in the winget baseline here'
 }
+
+# What a machine file's own tables may hold, "TABLE KEY KIND": the same rows
+# as setup-system.sh's _MACHINE_KEYS, which a test holds this to. A KEY of *
+# is any key.
+$MachineKeys = @(
+    'tools.setup-system source string'
+    'tools.setup-system steps array'
+    'tools.setup-system skip array'
+    'tools.setup-system key_name string'
+    'tools.setup-system github_user string'
+    'tools.setup-system sshd_allow string'
+    'tools.setup-system.git * string'
+)
+
+# The git step's defaults, each set only where the user has none; a machine
+# file's [tools.setup-system.git] replaces a value or adds a key. No
+# core.editor guess: see Invoke-GitStep.
+$GitDefaults = [ordered]@{
+    'init.defaultBranch'   = 'main'
+    'pull.rebase'          = 'true'
+    'rebase.autoStash'     = 'true'
+    'push.default'         = 'simple'
+    'push.autoSetupRemote' = 'true'
+    'fetch.prune'          = 'true'
+    'diff.colorMoved'      = 'zebra'
+    'color.ui'             = 'auto'
+}
+
+# What the machine file set, filled by Read-JbMachineFile.
+$script:MachineGit = [ordered]@{}
+$script:MachinePath = $null
+$script:MachineHasGroups = $false
 
 # The PowerShell release windows-sshd.ps1 installs for the login shell. The
 # same pin setup-system.sh's _PS_VER names; a test holds the two equal.
@@ -246,7 +297,121 @@ function Invoke-DepsStep {
             return
         }
     }
+    if ($script:MachineHasGroups) {
+        Write-Info "installing the packages of $script:MachinePath"
+        $r = Invoke-Child -Script $installer -Arguments (@('-File', $script:MachinePath) + $flags)
+        if ($r.Code -notin 0, 2) {
+            Add-Result "deps:    failed ($script:MachinePath install exited $($r.Code); see above)"
+            return
+        }
+    }
     Add-Result 'deps:    ok'
+}
+
+# --- the machine file (just-runit#2) -------------------------------------------
+
+function Get-JbMachineTable {
+    # What bootstrap.toml has a place for: own (setup-system's tables), pkg
+    # ([GROUP.PM]), other ([project], another tool, a package's own table),
+    # or $null for a table it has no place for.
+    param([string[]]$Segment)
+    $name = $Segment -join '.'
+    if ($name -in 'tools.setup-system', 'tools.setup-system.git') { return 'own' }
+    if ($name -eq 'project' -or $Segment[0] -eq 'tools') { return 'other' }
+    if ($Segment.Count -ge 2 -and $Segment[1] -in $script:JbTomlKnownPms) {
+        if ($Segment.Count -eq 2) { return 'pkg' } else { return 'other' }
+    }
+    $null
+}
+
+function Get-JbMachineKind {
+    param([string]$Table, [string]$Key)
+    foreach ($row in $MachineKeys) {
+        $t, $k, $kind = $row -split ' '
+        if ($t -eq $Table -and ($k -eq '*' -or $k -eq $Key)) { return $kind }
+    }
+    $null
+}
+
+function Read-JbMachineFile {
+    # Validate the machine file at Path and return what it sets. Throws, with
+    # the file and the table or key named, on the first refusal.
+    param([string]$Path)
+    $doc = Read-JbToml -Path $Path -Strict
+    $out = @{ Steps = $null; Skip = $null; Values = @{}; Git = [ordered]@{}; HasGroups = $false }
+    foreach ($tkey in $doc.Keys) {
+        $seg = @($tkey -split [string][char]0x1F)
+        $table = $seg -join '.'
+        if ($tkey -eq '') {
+            if ($doc[$tkey].Count) { throw "${Path}: '$(@($doc[$tkey].Keys)[0])' is outside any table" }
+            continue
+        }
+        $where = Get-JbMachineTable -Segment $seg
+        if (-not $where) {
+            throw ("${Path}: [$table] is not a bootstrap.toml table`n" +
+                "       it may hold [tools.setup-system], [tools.setup-system.git],`n" +
+                "       [project], [tools.NAME] and [GROUP.PM] for PM in: $($script:JbTomlKnownPms -join ' ')")
+        }
+        if ($where -eq 'other') { continue }
+        foreach ($key in $doc[$tkey].Keys) {
+            $value = $doc[$tkey][$key]
+            if ($where -eq 'pkg') {
+                if ($key -notin 'packages', 'cmd') {
+                    throw "${Path}: [$table] $key is not a package-group key (packages, cmd)"
+                }
+                $out.HasGroups = $true
+                continue
+            }
+            $want = Get-JbMachineKind -Table $table -Key $key
+            if (-not $want) {
+                throw ("${Path}: [$table] $key is not a setup-system setting`n" +
+                    '       [tools.setup-system] may hold: source steps skip key_name github_user sshd_allow')
+            }
+            $isArray = $value -is [array]
+            if (($want -eq 'array') -ne $isArray) {
+                $what = if ($want -eq 'array') { 'an array' } else { 'a string' }
+                throw "${Path}: [$table] $key must be $what"
+            }
+            if ($table -eq 'tools.setup-system.git') { $out.Git[$key] = $value; continue }
+            switch ($key) {
+                'steps' { $out.Steps = @($value) }
+                'skip' { $out.Skip = @($value) }
+                'source' { }
+                default { $out.Values[$key] = $value }
+            }
+        }
+    }
+    $out
+}
+
+function Get-JbMachineInit {
+    # A machine file holding exactly today's defaults on this platform.
+    $steps = ($StepsAll | ForEach-Object { '"' + $_ + '"' }) -join ', '
+    $host_ = ([Environment]::MachineName).ToLowerInvariant()
+    $lines = @(
+        '# setup.toml -- what `jrx setup-system` makes true on this machine.'
+        "# Every value here is today's default: change one, or delete it to"
+        '# keep the default. A parameter on the command line beats this file.'
+        '# It is a bootstrap.toml: `jrx install-deps` reads its package groups.'
+        ''
+        '[tools.setup-system]'
+        "steps = [$steps]"
+        'skip = []'
+        "# key_name = `"$host_`"   # ssh key; default: this machine's name"
+        '# github_user = "you"           # sshd authorizes github.com/you.keys'
+        '# sshd_allow = "100.64.0.0/10"  # addresses the firewall admits to port 22'
+        ''
+        '[tools.setup-system.git]   # each set only where you have no value yet'
+    )
+    foreach ($k in $GitDefaults.Keys) { $lines += "`"$k`" = `"$($GitDefaults[$k])`"" }
+    $lines += @(
+        '# "core.editor" = "code --wait"   # default: $VISUAL or $EDITOR, else Git''s own'
+        ''
+        '# Packages beyond the baseline: any [GROUP.PM] group, as in a repo.'
+        '# [machine.winget]'
+        '# packages = ["BurntSushi.ripgrep.MSVC"]'
+    )
+    $lines
 }
 
 function Invoke-JbPython {
@@ -730,21 +895,14 @@ function Invoke-GitStep {
         Add-Result 'git:     skipped (no git)'
         return
     }
-    $pairs = [ordered]@{
-        'init.defaultBranch'   = 'main'
-        'pull.rebase'          = 'true'
-        'rebase.autoStash'     = 'true'
-        'push.default'         = 'simple'
-        'push.autoSetupRemote' = 'true'
-        'fetch.prune'          = 'true'
-        'diff.colorMoved'      = 'zebra'
-        'color.ui'             = 'auto'
-    }
+    $pairs = [ordered]@{}
+    foreach ($k in $GitDefaults.Keys) { $pairs[$k] = $GitDefaults[$k] }
     # No core.editor guess. setup-system.sh falls back to `vi`, which is
     # wrong here: Git for Windows ships its own default and a hard-coded
     # `vi` can shadow a better one. Set only what the user has named.
     $editor = if ($env:VISUAL) { $env:VISUAL } else { $env:EDITOR }
     if ($editor) { $pairs['core.editor'] = $editor }
+    foreach ($k in $script:MachineGit.Keys) { $pairs[$k] = $script:MachineGit[$k] }
 
     $set = 0
     foreach ($k in $pairs.Keys) {
@@ -944,12 +1102,81 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     exit 2
 }
 
+if ($Init) {
+    $text = (Get-JbMachineInit) -join "`n"
+    if ($MachineFile) {
+        # UTF-8 without a BOM on 5.1 too: Set-Content -Encoding UTF8 writes one.
+        [IO.File]::WriteAllText($MachineFile, $text + "`n", (New-Object Text.UTF8Encoding $false))
+        [Console]::Error.WriteLine("wrote $MachineFile")
+    } else {
+        [Console]::Out.WriteLine($text)
+    }
+    exit 0
+}
+
+# Which machine file, if any: the one named, else the per-user default.
+$configHome = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+$machineDefault = Join-Path (Join-Path $configHome 'just-runit') 'setup.toml'
+$machine = $null
+if ($MachineFile) {
+    if ($MachineFile -match '^[a-z][a-z0-9+.-]*://') {
+        [Console]::Error.WriteLine(
+            "setup-system: a machine file by URL is not read on native Windows yet; download it and name the file")
+        exit 2
+    }
+    if (-not (Test-Path -LiteralPath $MachineFile -PathType Leaf)) {
+        [Console]::Error.WriteLine("setup-system: no machine file $MachineFile")
+        exit 2
+    }
+    $script:MachinePath = $MachineFile
+} elseif (Test-Path -LiteralPath $machineDefault -PathType Leaf) {
+    $script:MachinePath = $machineDefault
+}
+if ($script:MachinePath) {
+    try {
+        $machine = Read-JbMachineFile -Path $script:MachinePath
+    } catch {
+        [Console]::Error.WriteLine("setup-system: $($_.Exception.Message)")
+        exit 2
+    }
+    $script:MachineGit = $machine.Git
+    $script:MachineHasGroups = $machine.HasGroups
+    # A parameter beats the file.
+    if (-not $PSBoundParameters.ContainsKey('KeyName') -and $machine.Values['key_name']) {
+        $KeyName = $machine.Values['key_name']
+    }
+    if (-not $PSBoundParameters.ContainsKey('GitHubUser') -and $machine.Values['github_user']) {
+        $GitHubUser = $machine.Values['github_user']
+    }
+    if (-not $PSBoundParameters.ContainsKey('SshdAllow') -and $machine.Values['sshd_allow']) {
+        $SshdAllow = @($machine.Values['sshd_allow'])
+    }
+}
+
 # -SshdAllow takes a comma-separated list, as setup-system.sh's --sshd-allow
 # does; -File hands "a,b" over as ONE string, so split it here.
 $SshdAllow = @($SshdAllow | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 
-$selected = if ($Steps) { @($Steps | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) } else { $StepsAll }
-$skipped = @($Skip | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+# The file's steps and skip, unless a parameter named them. A step it names
+# that means nothing here (shell, certs, gh) is noted and dropped: one file
+# serves every OS. Named with -Steps, the same step is still an error.
+$notes = @()
+function Get-JbMachineStep {
+    param([string[]]$List, [string]$From)
+    foreach ($s in $List) {
+        if ($StepsNotHere.ContainsKey($s)) {
+            $script:notes += "${From}: $s skipped here ($($StepsNotHere[$s]))"
+            continue
+        }
+        $s
+    }
+}
+$selected = if ($Steps) { @($Steps | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) }
+elseif ($machine -and $null -ne $machine.Steps) { @(Get-JbMachineStep -List $machine.Steps -From 'steps') }
+else { $StepsAll }
+$skipped = if ($Skip) { @($Skip | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) }
+elseif ($machine -and $null -ne $machine.Skip) { @(Get-JbMachineStep -List $machine.Skip -From 'skip') }
+else { @() }
 
 # Validate before doing anything: a typo should not leave a machine half
 # configured.
@@ -964,8 +1191,19 @@ foreach ($s in @($selected) + $skipped) {
     }
 }
 
-[Console]::Out.WriteLine('just-bashit setup-system (native Windows)')
+[Console]::Out.WriteLine('just-runit setup-system (native Windows)')
 if ($DryRun) { [Console]::Out.WriteLine('dry run - nothing will be changed') }
+if ($script:MachinePath) {
+    [Console]::Out.WriteLine("machine file: $script:MachinePath")
+    Write-Info "steps: $(@($selected) -join ',')"
+    if ($skipped) { Write-Info "skip:  $(@($skipped) -join ',')" }
+    if ($KeyName) { Write-Info "ssh key name: $KeyName" }
+    if ($GitHubUser) { Write-Info "sshd github user: $GitHubUser" }
+    if ($SshdAllow) { Write-Info "sshd allow: $($SshdAllow -join ',')" }
+    foreach ($k in $script:MachineGit.Keys) { Write-Info "git $k = $($script:MachineGit[$k])" }
+    if ($script:MachineHasGroups) { Write-Info 'package groups: installed by the deps step' }
+    foreach ($n in $notes) { Write-Info $n }
+}
 
 $pathBefore = @(Get-JbRegistryPathEntry)
 foreach ($s in $StepsAll) {

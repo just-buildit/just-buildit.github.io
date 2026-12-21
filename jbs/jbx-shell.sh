@@ -1,10 +1,11 @@
 # shellcheck shell=sh
 # ############################################################################
 # LIBRARY: jbx-shell.sh                                                      #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
-# A `jbx` shell FUNCTION that applies what setup-system changed to the shell #
-# that ran it, instead of telling you to open a new one.                     #
+# `jrx` and `jbx` shell FUNCTIONS that apply what setup-system changed to   #
+# the shell that ran it (jrx is the name; jbx its alias, just-bashit#308).   #
+# Instead of telling you to open a new one.                                  #
 #                                                                            #
 # Why a function: jbx runs setup-system as a child process, and no child can #
 # change its parent's environment -- that is Unix, not a choice. A function  #
@@ -21,7 +22,7 @@
 #                                                                            #
 # A third-party script writes `path` lines only, and only when the variable  #
 # is set (`[ -n "${JB_RELOAD_MARKER:-}" ] && echo "path $d" >>"$_"`):        #
-# profile and bashrc name just-bashit's own files, which are written to be   #
+# profile and bashrc name just-runit's own files, which are written to be   #
 # sourced again (PATH entries are added once; a live ssh-agent is adopted,   #
 # never a second one started). The user's own ~/.profile is not -- Debian's #
 # stock one prepends ~/bin unconditionally -- so it is never re-run.         #
@@ -41,7 +42,7 @@
 #                                                                            #
 # Example:                                                                   #
 #   . ~/.local/share/just-bashit/jbx-shell.sh                                #
-#   jbx setup-system          # "jbx: applied to this shell: ..."            #
+#   jrx setup-system          # "jrx: applied to this shell: ..."            #
 # ############################################################################
 
 # Where setup-system leaves the marker. One derivation, read by both sides:
@@ -50,12 +51,15 @@ jb_reload_marker() {
 	printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/just-bashit/reload"
 }
 
-jbx() {
+# _jbx_call NAME [ARGS...] -- run the installed NAME with the handshake.
+_jbx_call() {
+	_jbx_name=$1
+	shift
 	_jbx_mark=$(jb_reload_marker)
 	rm -f "${_jbx_mark}"
 	# Its directory exists, so a script can append with a bare >>.
 	mkdir -p "${_jbx_mark%/*}" 2>/dev/null
-	JB_CALLER_APPLIES=1 JB_RELOAD_MARKER="${_jbx_mark}" command jbx "$@"
+	JB_CALLER_APPLIES=1 JB_RELOAD_MARKER="${_jbx_mark}" command "${_jbx_name}" "$@"
 	_jbx_rc=$?
 	if [ -f "${_jbx_mark}" ]; then
 		_jbx_done=""
@@ -88,9 +92,30 @@ jbx() {
 		# Commands found before the run may now resolve elsewhere.
 		hash -r 2>/dev/null || true
 		if [ -n "${_jbx_done}" ]; then
-			printf 'jbx: applied to this shell:%s\n' "${_jbx_done}" >&2
+			printf '%s: applied to this shell:%s\n' "${_jbx_name}" "${_jbx_done}" >&2
 		fi
 	fi
-	unset _jbx_mark _jbx_done _jbx_kind _jbx_arg
+	unset _jbx_name _jbx_mark _jbx_done _jbx_kind _jbx_arg
 	return "${_jbx_rc}"
+}
+
+jbx() { _jbx_call jbx "$@"; }
+
+# An install from before jrx existed has only jbx: run that one. The PATH
+# is searched by hand: `command -v jrx` finds this function itself. It is
+# walked with ${%%}, not split on IFS, which zsh does not do unasked.
+jrx() {
+	if (
+		_jbx_p="${PATH}:"
+		while [ -n "${_jbx_p}" ]; do
+			_jbx_d=${_jbx_p%%:*}
+			[ -x "${_jbx_d:-.}/jrx" ] && exit 0
+			_jbx_p=${_jbx_p#*:}
+		done
+		exit 1
+	); then
+		_jbx_call jrx "$@"
+	else
+		_jbx_call jbx "$@"
+	fi
 }

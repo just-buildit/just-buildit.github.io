@@ -1,7 +1,7 @@
 #!/bin/bash
 # ############################################################################
 # LIBRARY: pkg.sh                                                            #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # Package manager detection and version querying.                            #
 # ############################################################################
@@ -139,7 +139,7 @@ _vswhere() {
 }
 
 # ---------------------------------------------------------------------------
-# _curl_tls_init -- add, once, the TLS options every just-bashit curl fetch
+# _curl_tls_init -- add, once, the TLS options every just-runit curl fetch
 # passes to the _CURL_TLS array. Every fetch expands
 # "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}"; nothing builds the decision itself.
 #
@@ -185,7 +185,7 @@ _curl_tls_init() {
 # ---------------------------------------------------------------------------
 # install-uv [-n]
 #
-# Install uv, the ONE way every just-bashit entry point does it: get-jb.sh,
+# Install uv, the ONE way every just-runit entry point does it: get-jb.sh,
 # setup-system's tools step and jbx's Python runner all call this (#171).
 #
 # astral's install.sh. It needs awk (a minimal Debian 13 WSL image has none)

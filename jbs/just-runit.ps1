@@ -5,16 +5,16 @@
 
 .DESCRIPTION
     The PowerShell counterpart of the bash `just-runit`, for the one job
-    native Windows needs it for: running just-bashit's own PowerShell
+    native Windows needs it for: running just-runit's own PowerShell
     scripts and any .ps1 at a URL.
 
         jbx setup-system -DryRun
-        jbx just-bashit:install-deps -File bootstrap.toml
+        jbx just-runit:install-deps -File bootstrap.toml
         jbx https://example.com/tool.ps1 -Some Args
 
     SPEC is one of
 
-      NAME, just-bashit:NAME   NAME.ps1 from the just-bashit mirror
+      NAME, just-runit:NAME   NAME.ps1 from the just-runit mirror
                                (https://just-buildit.github.io/jbs, or
                                JB_JBS_BASE);
       http(s)://.../X.ps1      that script.
@@ -24,7 +24,7 @@
     with commas, so it arrives as `ssh,git` and not as `ssh git`.
 
     What it is NOT: the bash tool's other half. A bash script, a function
-    call (`jbx just-bashit:datetime iso-8601-basic`) and a Python script have
+    call (`jbx just-runit:datetime iso-8601-basic`) and a Python script have
     no meaning without bash; the error says so and points at WSL.
 
     How a script runs. As a CHILD pwsh, never dot-sourced into your session:
@@ -81,7 +81,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.18.0'
+$script:RunitVersion = '0.17.2'
 $script:DefaultBase = 'https://just-buildit.github.io/jbs'
 
 function Get-JbBase {
@@ -264,8 +264,9 @@ function Resolve-JbSpec {
     }
     $name = $Spec
     if ($Spec -match '^([A-Za-z][A-Za-z0-9_-]*):(.+)$') {
-        if ($Matches[1] -ne 'just-bashit') {
-            throw "just-runit: unknown namespace '$($Matches[1])'. Only just-bashit: and URLs are supported on native Windows."
+        # just-bashit: is the old name, kept so existing calls work (just-bashit#308).
+        if ($Matches[1] -notin 'just-runit', 'just-bashit') {
+            throw "just-runit: unknown namespace '$($Matches[1])'. Only just-runit: and URLs are supported on native Windows."
         }
         $name = $Matches[2]
     }
@@ -379,7 +380,7 @@ function Invoke-JbRunit {
             $dir = $Matches[1].Trim()
             if (@($env:PATH -split [regex]::Escape($sep)) -notcontains $dir) {
                 $env:PATH = $dir + $sep + $env:PATH
-                Write-Information "jbx: applied to this session: PATH+=$dir" -InformationAction Continue
+                Write-Information "just-runit: applied to this session: PATH+=$dir" -InformationAction Continue
             }
         }
         Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue

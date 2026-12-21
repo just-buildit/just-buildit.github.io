@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ############################################################################
 # EXECUTABLE: just-runit (alias: jbx)                                        #
-# PACKAGE: just-bashit                                                       #
+# PACKAGE: just-runit                                                       #
 # ############################################################################
 # Ephemeral bash tool runner. Fetch a script from a URL or namespace, call   #
 # an optional function, then discard — no installation, no env pollution.    #
@@ -14,25 +14,25 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.18.0"
+_VERSION="0.17.2"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
 _JB_DEFAULT_NS="just-buildit"
 _JB_DEFAULT_BASE="https://just-buildit.github.io"
 
-# just-bashit source base — sibling libs co-fetched for inter-lib calls.
-# Served from the Pages CDN (mirror of src/just_bashit/), NOT
+# just-runit source base — sibling libs co-fetched for inter-lib calls.
+# Served from the Pages CDN (mirror of src/just_runit/), NOT
 # raw.githubusercontent, which rate-limits shared CI runner IPs.
 _JBS_BASE="https://just-buildit.github.io/jbs"
 
 # The built-in namespaces, one row each: "NAME BASE-URL". The resolver, its
 # unknown-namespace error and the help text all read this table, so a
-# namespace is added in one place. just-bashit is listed for the help and the
+# namespace is added in one place. just-runit is listed for the help and the
 # error only: it resolves through the co-fetch bundle, not through a base.
 _NAMESPACES=(
 	"just-buildit ${_JB_DEFAULT_BASE}"
-	"just-bashit ${_JBS_BASE}"
+	"just-runit ${_JBS_BASE}"
 	"just-makeit ${_JB_DEFAULT_BASE}/just-makeit"
 )
 
@@ -853,7 +853,7 @@ if [[ ${_ME} == "just-runit" ]]; then
 
 				Operations:
 				  clear [all]   Remove all cached scripts and aliases (default)
-				  clear jbs     Remove the just-bashit co-fetch bundle only
+				  clear jbs     Remove the just-runit co-fetch bundle only
 				  clear <url>   Remove the cache entry for a specific URL
 			EOF
 			;;
@@ -1008,7 +1008,7 @@ _ns_help="${_ns_help%$'\n'}"
 # caveats live in the docs). Under `just-runit run` the jbx spelling is shown
 # too; under `jbx` it would be the same line twice.
 _usage_alt=""
-[[ ${_ME} == jbx ]] || _usage_alt=$'\n   or: jbx [OPTIONS] SPEC [FUNCTION [ARGS...]]'
+[[ ${_ME} == jrx || ${_ME} == jbx ]] || _usage_alt=$'\n   or: jrx [OPTIONS] SPEC [FUNCTION [ARGS...]]'
 
 read -r -d '' HELP <<-EOF || true
 	Usage: ${_ME} [OPTIONS] SPEC [FUNCTION [ARGS...]]${_usage_alt}
@@ -1047,13 +1047,13 @@ read -r -d '' HELP <<-EOF || true
 	  FUNCTION.
 
 	Examples:
-	  jbx install-deps -s apt
-	  jbx just-bashit:datetime iso-8601-basic
-	  jbx -l just-bashit:logging
-	  jbx gh:user/repo/tool.sh@v2.1.0 setup
-	  jbx -k sha256:HASH https://example.com/tool.sh
+	  jrx install-deps -s apt
+	  jrx just-runit:datetime iso-8601-basic
+	  jrx -l just-runit:logging
+	  jrx gh:user/repo/tool.sh@v2.1.0 setup
+	  jrx -k sha256:HASH https://example.com/tool.sh
 
-	More: https://just-buildit.github.io/just-bashit/just-runit/
+	More: https://just-buildit.github.io/just-runit/just-runit/
 	just-runit also has commands (install, cache, secret, ns): just-runit -h
 EOF
 
@@ -1322,15 +1322,15 @@ _alias_url() {
 }
 
 # Resolve NS:NAME or bare NAME against a namespace base URL.
-# Returns a URL or the internal "jbs:NAME" marker for just-bashit.
+# Returns a URL or the internal "jbs:NAME" marker for just-runit.
 _resolve_ns() {
 	local ns="${1}" name="${2}"
 
 	local base
 	base=$(_ns_base "${ns}") ||
 		_err "unknown namespace '${ns}'; known: $(_ns_known) (add one: just-runit ns add NAME BASE)"
-	if [[ ${ns} == just-bashit ]]; then
-		# just-bashit uses the co-fetch mechanism; return internal marker.
+	if [[ ${ns} == just-runit ]]; then
+		# just-runit uses the co-fetch mechanism; return internal marker.
 		echo "jbs:${name}"
 		return
 	fi
@@ -1387,7 +1387,7 @@ read -r -d '' _NS_HELP <<-EOF || true
 
 	Example:
 	  ${_ME} add examples gh:hunterdsp/examples/scripts
-	  jbx examples:hello
+	  jrx examples:hello
 EOF
 
 # _ns_base_of BASE -- BASE as the https URL it names, no trailing slash.
@@ -1507,7 +1507,7 @@ _ns_main() {
 # Resolution, from PowerShell only:
 #   NS:NAME / NAME   [aliases.ps1] in the namespace's aliases.toml, then a
 #                    probe of NS_BASE/NAME.ps1; neither found, the bash
-#                    resolution exactly as from bash. Not just-bashit:,
+#                    resolution exactly as from bash. Not just-runit:,
 #                    which is a bash library bundle.
 #   any URL form     taken as PowerShell when the URL it resolves to ends
 #                    in .ps1.
@@ -1524,7 +1524,7 @@ _ns_main() {
 _resolve_ps1() {
 	local raw="${1}" ns name base url
 	case "${raw}" in
-	just-bashit:*) return 0 ;;
+	just-runit:* | just-bashit:*) return 0 ;;
 	*://* | gh:*)
 		url=$(_resolve "${raw}" 2>/dev/null) || return 0
 		[[ ${url} == *.ps1 ]] && printf '%s\n' "${url}"
@@ -1690,9 +1690,10 @@ _gh_raw() {
 _resolve() {
 	local raw="${1}"
 	case "${raw}" in
-	just-bashit:*)
-		# Explicit just-bashit namespace; use co-fetch mechanism.
-		echo "jbs:${raw#just-bashit:}"
+	just-runit:* | just-bashit:*)
+		# Explicit just-runit namespace; use co-fetch mechanism. just-bashit:
+		# is its old name, kept so existing calls keep working (just-bashit#308).
+		echo "jbs:${raw#*:}"
 		;;
 	[a-z]*+*://* | *://*/*//*)
 		# A repository and a path inside it (just-bashit#136).
@@ -1817,7 +1818,7 @@ _fetch_to() {
 
 # ---- acquire script ---------------------------------------------------------
 
-# For just-bashit scripts, all src/ libs are co-fetched into cache/jbs/ so
+# For just-runit scripts, all src/ libs are co-fetched into cache/jbs/ so
 # that relative inter-source calls (e.g. logging.sh -> format.sh) resolve.
 #
 # Under -n the bundle goes to jbs/ inside main's per-run directory instead,
@@ -1889,7 +1890,7 @@ _acquire() {
 		fi
 	fi
 
-	# A just-bashit script the org serves outside _JBS_BASE runs only beside
+	# A just-runit script the org serves outside _JBS_BASE runs only beside
 	# its libraries, which a lone fetch never brings. The org root keeps a
 	# byte-identical copy of install-deps.sh for anyone who hardcoded its URL
 	# (just-buildit.github.io mirror.yml); fetched by itself it dies on its
@@ -1901,7 +1902,7 @@ _acquire() {
 	local rest="${url#"${_JB_DEFAULT_BASE}"/}"
 	if [[ ${url} == "${_JB_DEFAULT_BASE}/"*.sh && ${rest} != */* ]] &&
 		_sources_jbs_lib "${file}"; then
-		_log "${url} is a just-bashit script; co-fetching it from ${_JBS_BASE}"
+		_log "${url} is a just-runit script; co-fetching it from ${_JBS_BASE}"
 		_acquire_jbs "${rest%.sh}"
 		return
 	fi
@@ -1910,7 +1911,7 @@ _acquire() {
 }
 
 # _sources_jbs_lib FILE -- does FILE source one of _JBS_LIBS from a directory
-# variable, as `source "${_SCRIPT_DIR}/toml.sh"`? That is how a just-bashit
+# variable, as `source "${_SCRIPT_DIR}/toml.sh"`? That is how a just-runit
 # script reaches the siblings it is shipped beside.
 _sources_jbs_lib() {
 	local line lib
@@ -2776,9 +2777,9 @@ PYEOF
 #
 # A sourced file is found by reading its argument, never by evaluating
 # it: a literal path is taken as it is, and a path built from an
-# expansion -- `source "${_SCRIPT_DIR}/toml.sh"`, every just-bashit
+# expansion -- `source "${_SCRIPT_DIR}/toml.sh"`, every just-runit
 # library's idiom -- by its last component, beside FILE. That is where jbx
-# co-fetches a just-bashit script's libraries, and where the idiom points.
+# co-fetches a just-runit script's libraries, and where the idiom points.
 # One it cannot find is named on stderr and skipped: listing it would mean
 # running the expansion that names it.
 _list_defs() {
@@ -2820,7 +2821,7 @@ _run_python() {
 	shift
 
 	if ! command -v uv >/dev/null 2>&1; then
-		_log "uv not found — installing via just-bashit:pkg install-uv"
+		_log "uv not found — installing via just-runit:pkg install-uv"
 		# The one uv installer get-jb.sh and setup-system share: astral's
 		# install.sh. It prints the directory uv is in, put first on PATH
 		# for this run.
@@ -2831,13 +2832,13 @@ _run_python() {
 		# JB_NO_VERIFY carries --no-verify past the nested run to
 		# install-uv's own fetch of astral's installer.
 		if uv_dir="$(JB_NO_VERIFY="${OPT_NO_VERIFY}" \
-			"${0}" "${nested[@]+"${nested[@]}"}" just-bashit:pkg install-uv)" &&
+			"${0}" "${nested[@]+"${nested[@]}"}" just-runit:pkg install-uv)" &&
 			[[ -n ${uv_dir} ]]; then
 			PATH="${uv_dir}:${PATH}"
 		fi
 		hash -r 2>/dev/null || true
 		command -v uv >/dev/null 2>&1 ||
-			_err "uv install failed; try manually: jbx just-bashit:pkg install-uv"
+			_err "uv install failed; try manually: jbx just-runit:pkg install-uv"
 	fi
 
 	_log "using uv run"

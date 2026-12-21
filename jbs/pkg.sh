@@ -144,9 +144,9 @@ _vswhere() {
 # passes to the _CURL_TLS array. Every fetch expands
 # "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}"; nothing builds the decision itself.
 #
-# THIS is the canonical copy. just-runit, setup-system.sh and get-jb.sh each
+# THIS is the canonical copy. just-runit, setup-system.sh and get-jrx.sh each
 # carry a byte-identical one, because each runs before any library can be
-# sourced (get-jb.ps1 carries a one-line equivalent); test/curl-tls.bats
+# sourced (get-jrx.ps1 carries a one-line equivalent); test/curl-tls.bats
 # holds every copy equal to this one and every curl call to the array.
 #
 # On Schannel it adds --ssl-revoke-best-effort. Git for Windows' curl is
@@ -154,7 +154,7 @@ _vswhere() {
 # default refuses the whole connection when the CA's OCSP/CRL endpoints
 # cannot be reached -- a VPN, a proxy, a firewall -- with "curl: (35)
 # schannel: ... CRYPT_E_NO_REVOCATION_CHECK" (0x80092012). PowerShell's irm
-# soft-fails the same check, so `irm get-jb.ps1 | iex` downloaded and then
+# soft-fails the same check, so `irm get-jrx.ps1 | iex` downloaded and then
 # died at its first curl. Best effort still refuses a certificate that IS
 # revoked and proceeds only when revocation cannot be determined, as a
 # browser does. It is NOT --ssl-no-revoke, and never --insecure.
@@ -186,7 +186,7 @@ _curl_tls_init() {
 # ---------------------------------------------------------------------------
 # install-uv [-n]
 #
-# Install uv, the ONE way every just-runit entry point does it: get-jb.sh,
+# Install uv, the ONE way every just-runit entry point does it: get-jrx.sh,
 # setup-system's tools step and jrx's Python runner all call this (#171).
 #
 # astral's install.sh. It needs awk (a minimal Debian 13 WSL image has none)
@@ -356,7 +356,7 @@ get-pkg-mgr() {
 		# environment does); there is no bash path on native Windows any
 		# more. Say what to run instead of "unsupported OS".
 		printf 'error: bash on native Windows (%s) is not supported\n' "${os}" >&2
-		printf '       Use PowerShell:  irm https://just-buildit.github.io/get-jb.ps1 | iex\n' >&2
+		printf '       Use PowerShell:  irm https://just-buildit.github.io/get-jrx.ps1 | iex\n' >&2
 		printf '       or WSL, where this runs as on any Linux.\n' >&2
 		return 1
 		;;

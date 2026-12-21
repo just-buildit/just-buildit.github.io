@@ -19,8 +19,8 @@
     decoding. Measured 2026-09-20 against winget v1.29.290 (pkg.sh).
 
     The flag list in Get-JbWingetFlag is held equal to pkg.sh's
-    _WINGET_INSTALL_FLAGS and to get-jb.ps1's copy by a test, and so is
-    Install-JbWingetFromStore. get-jb.ps1 is fetched on its own (irm | iex)
+    _WINGET_INSTALL_FLAGS and to get-jrx.ps1's copy by a test, and so is
+    Install-JbWingetFromStore. get-jrx.ps1 is fetched on its own (irm | iex)
     and cannot dot-source this file, which is the only reason a second copy
     exists.
 

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # ############################################################################
-# SCRIPT: get-jb.sh                                                          #
+# SCRIPT: get-jrx.sh                                                          #
 # PACKAGE: just-runit                                                       #
 # ############################################################################
 # Installs just-runit (alias: jrx) to ~/.local/bin.                          #
 #                                                                             #
 # Must be sourced so PATH exports reach the calling shell:                   #
-#   . <(curl -sSL https://just-buildit.github.io/get-jb.sh)                 #
+#   . <(curl -sSL https://just-buildit.github.io/get-jrx.sh)                 #
 #                                                                             #
 # To force reinstall even when already current:                              #
-#   JRX_REINSTALL=1 . <(curl -sSL https://just-buildit.github.io/get-jb.sh)
+#   JRX_REINSTALL=1 . <(curl -sSL https://just-buildit.github.io/get-jrx.sh)
 # ############################################################################
 
 # _curl_tls_init -- the TLS options every curl fetch passes, in _CURL_TLS:
@@ -55,7 +55,7 @@ _jb_install() {
 	printf '  +----------------------------------------------------------+\n'
 	printf '  |  This script is provided AS IS, without warranty of any  |\n'
 	printf '  |  kind. Review the source before running:                 |\n'
-	printf '  |  https://just-buildit.github.io/get-jb.sh                |\n'
+	printf '  |  https://just-buildit.github.io/get-jrx.sh                |\n'
 	printf '  |                                                          |\n'
 	printf '  |  The tool it installs fetches and executes arbitrary     |\n'
 	printf '  |  code from URLs you provide. It performs no review,      |\n'
@@ -193,14 +193,14 @@ _jb_install() {
 
 	# -- uv (enables Python PEP 723 dep resolution) ---------------------------
 
-	# Installed by pkg.sh's install-uv, the one installer get-jb.sh,
+	# Installed by pkg.sh's install-uv, the one installer get-jrx.sh,
 	# setup-system and jrx's Python runner share, run through the jrx just
 	# installed (-n: fetched fresh, so a cached older pkg.sh cannot answer).
 	# It runs astral's install.sh, and refuses with the reason where it
 	# cannot (no awk on a minimal Debian 13 WSL image, 2026-10-03). It
 	# prints the directory uv landed in; put first on PATH here, because
 	# this script is sourced and an installer's PATH change reaches only NEW
-	# shells by itself. (Native Windows is get-jb.ps1, which needs no uv.)
+	# shells by itself. (Native Windows is get-jrx.ps1, which needs no uv.)
 	# Success is claimed only when `uv` then resolves.
 	if command -v uv >/dev/null 2>&1; then
 		_jb_ok "uv found — Python PEP 723 support ready"

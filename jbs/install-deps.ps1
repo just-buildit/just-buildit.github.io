@@ -263,7 +263,7 @@ if (-not $winget -and -not $DryRun) {
     [Console]::Error.WriteLine(
         'install-deps: winget not found. Install "App Installer" from the ' +
         'Microsoft Store, or run: ' +
-        'irm https://just-buildit.github.io/get-jb.ps1 | iex')
+        'irm https://just-buildit.github.io/get-jrx.ps1 | iex')
     exit 1
 }
 if (-not $winget -and $DryRun -and -not ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET))) { # jb-compat

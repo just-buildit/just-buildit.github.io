@@ -78,7 +78,7 @@ while IFS= read -r _row; do _NS_ROWS+=("${_row}"); done < <(_ns_parse)
 _ns_user_rows() {
 	[[ ${#_NS_ROWS[@]} -eq 0 ]] || printf '%s\n' "${_NS_ROWS[@]}"
 }
-# The PowerShell hand-off (see "PowerShell scripts" below). get-jb.ps1's jrx
+# The PowerShell hand-off (see "PowerShell scripts" below). get-jrx.ps1's jrx
 # function sets JRX_PS1_OUT to a file of its own; a run that resolves to a
 # PowerShell script writes it there instead of running it. Taken out of the
 # environment at once, so nothing jrx runs -- a nested jrx included -- sees it.
@@ -791,7 +791,7 @@ _secret_main() {
 #
 # This triggered on "jb" and "just-buildit" until 0.5.0, and that was the root
 # of a three-way collision on one token: `just-buildit` is the GitHub org, the
-# PEP 517 build backend, AND — via a symlink get-jb.sh created — this runner.
+# PEP 517 build backend, AND — via a symlink get-jrx.sh created — this runner.
 # `jb`/`just-buildit` now mean the backend only, since it is the one that
 # actually builds; this runner answers to `just-runit` and `jrx`.
 #
@@ -1499,7 +1499,7 @@ _ns_main() {
 
 # A script run in bash cannot change the PowerShell session that called it,
 # so an installer that must put a tool on that session's PATH cannot work
-# through bash. Called from get-jb.ps1's jrx function (_PS1_OUT set), a run
+# through bash. Called from get-jrx.ps1's jrx function (_PS1_OUT set), a run
 # therefore prefers a PowerShell script, and hands it back rather than running
 # it: the function runs it in the session. Everything up to the run is the
 # ordinary path -- the cache, its TTL, -r, -n, -t and -k apply unchanged.
@@ -2822,7 +2822,7 @@ _run_python() {
 
 	if ! command -v uv >/dev/null 2>&1; then
 		_log "uv not found — installing via just-runit:pkg install-uv"
-		# The one uv installer get-jb.sh and setup-system share: astral's
+		# The one uv installer get-jrx.sh and setup-system share: astral's
 		# install.sh. It prints the directory uv is in, put first on PATH
 		# for this run.
 		# -n reaches the nested run too, so nothing it fetches is cached.

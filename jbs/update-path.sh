@@ -4,7 +4,7 @@
 # PACKAGE: just-runit                                                       #
 # ############################################################################
 # Put ~/.local/bin on PATH for good, in every shell this user has. That is   #
-# where get-jb.sh installs jrx and where tools such as just-makeit's `jm`,   #
+# where get-jrx.sh installs jrx and where tools such as just-makeit's `jm`,   #
 # uv and pipx link their commands; it is on PATH by default almost nowhere.  #
 #                                                                            #
 #   bash      ~/.bashrc                                                      #

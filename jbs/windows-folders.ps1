@@ -29,7 +29,7 @@
          %USERPROFILE%\<Folder>, REG_EXPAND_SZ.
       4. Each folder is reported: what moved, and how many online-only
          files stayed behind, to download from onedrive.com.
-      5. When Documents moved, get-jb.ps1's profile writer rewrites the jrx
+      5. When Documents moved, get-jrx.ps1's profile writer rewrites the jrx
          block into the restored Documents' profiles, so PowerShell finds
          jrx there.
 
@@ -46,7 +46,7 @@
     online-only placeholder nothing can read (#202) -- so until Documents
     is local, PowerShell, which reads its profile from Documents as Windows
     resolves it, does not load jrx, and the result line says so. A profile
-    that cannot be read is never written (get-jb.ps1's Write-JbProfile
+    that cannot be read is never written (get-jrx.ps1's Write-JbProfile
     decides that).
 
     The last line of output is `result: <summary>`, which setup-system puts
@@ -71,9 +71,9 @@
 [CmdletBinding()]
 param([switch]$DryRun)
 
-# The profile reader, writer and jrx block are get-jb.ps1's; dot-sourcing it
+# The profile reader, writer and jrx block are get-jrx.ps1's; dot-sourcing it
 # defines them and stops at its own guard, installing nothing.
-. (Join-Path $PSScriptRoot 'get-jb.ps1')
+. (Join-Path $PSScriptRoot 'get-jrx.ps1')
 
 # Value name -> the local folder it is restored to. The one table.
 $JbKnownFolders = @(
@@ -84,7 +84,7 @@ $JbKnownFolders = @(
     [pscustomobject]@{ Name = 'My Video'; Folder = 'Videos' }
 )
 # FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS and FILE_ATTRIBUTE_OFFLINE: either
-# marks a file whose data is not on this disk (get-jb.ps1 reads the same two).
+# marks a file whose data is not on this disk (get-jrx.ps1 reads the same two).
 $JbCloudAttributes = 0x400000 -bor 0x1000
 
 function Get-JbShellFolderKey {
@@ -220,7 +220,7 @@ function Move-JbFolderContent {
 function Get-JbJbxBlock {
     <#
     .SYNOPSIS
-        The jrx profile block get-jb.ps1 writes; nothing when get-jb.ps1 has
+        The jrx profile block get-jrx.ps1 writes; nothing when get-jrx.ps1 has
         not installed just-runit.ps1 for PowerShell here.
     #>
     $runner = Get-JbRunnerPath

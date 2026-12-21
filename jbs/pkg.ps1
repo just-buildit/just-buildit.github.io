@@ -138,7 +138,26 @@ function Install-JbWinget {
 function Test-JbWingetInstalled {
     <#
     .SYNOPSIS
-        Is this exact winget id installed? True or false, never an error.
+        Is this exact winget id installed? True or false; an answer winget
+        could not give is an error, never a false.
+    .DESCRIPTION
+        The probe asks the winget source only, with that source's agreement
+        accepted: the same --source and --accept-source-agreements every
+        install carries (Get-JbWingetFlag). Without --source, `winget list`
+        opens EVERY configured source, msstore included, and on a machine
+        where msstore's agreement was never accepted (a fresh box, a hosted
+        runner) a non-interactive list fails with
+        SOURCE_AGREEMENTS_NOT_ACCEPTED. That failure used to read as "not
+        installed", so every package was reported failed after winget had
+        installed it (just-buildit/just-bashit#312).
+
+        A package installed some other way (a hosted runner's Git, a store
+        app) is still listed under --source winget: winget matches what is
+        installed against the source, not how it got there.
+
+        Exit 0 is installed, NO_APPLICATIONS_FOUND (0x8A150014) is not.
+        Anything else throws, naming the exit code, so a probe that could
+        not answer stops the install instead of reinstalling over the top.
     .EXAMPLE
         Test-JbWingetInstalled -Winget winget -Id Git.Git
     #>
@@ -148,8 +167,14 @@ function Test-JbWingetInstalled {
         [Parameter(Mandatory)][string]$Winget,
         [Parameter(Mandatory)][string]$Id
     )
-    & $Winget list --id $Id --exact --disable-interactivity *> $null
-    $LASTEXITCODE -eq 0
+    & $Winget list --id $Id --exact --source winget `
+        --accept-source-agreements --disable-interactivity *> $null
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) { return $true }
+    # 0x8A150014, APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND.
+    if ($rc -eq -1978335212) { return $false }
+    throw ("winget list --id $Id could not answer (exit code $rc, " +
+        "0x{0:X8}); not treating that as absent" -f $rc)
 }
 
 function Get-JbVswhere {

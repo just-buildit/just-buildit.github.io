@@ -10,11 +10,11 @@
     NAME.gpg or NAME.age and hands it to one command, so a token no longer sits in a
     plaintext file or a profile that exports it to every process.
 
-        jbx secret set GH_TOKEN                          # no-echo prompt
-        "$token" | jbx secret set GH_TOKEN               # or from the pipeline
-        jbx secret run GH_TOKEN=GITHUB_TOKEN -Exec gh auth status
-        jbx secret get GH_TOKEN --clip                   # to the clipboard
-        jbx secret list
+        just-runit secret set GH_TOKEN                  # no-echo prompt
+        "$token" | just-runit secret set GH_TOKEN       # or from the pipeline
+        just-runit secret run GH_TOKEN=GITHUB_TOKEN -Exec gh auth status
+        just-runit secret get GH_TOKEN --clip           # to the clipboard
+        just-runit secret list
 
     Commands (GNU-style options, as the bash tool takes them; the PowerShell
     spellings -Backend, -Show, -Clip and -To work too):
@@ -26,7 +26,7 @@
                                      an existing secret is left as it was.
       get NAME --show | --clip       Print the value, or copy it to the
                                      clipboard. One of the two is required:
-                                     under jbx the script cannot tell a
+                                     through just-runit the script cannot tell a
                                      terminal from a pipe, so it never
                                      guesses.
       run NAME[=VAR]... -Exec CMD ARGS
@@ -34,7 +34,7 @@
                                      environment as VAR (default NAME), and
                                      exit with CMD's status. `-Exec` is `--`
                                      under another name: PowerShell eats a
-                                     bare `--` before jbx sees it.
+                                     bare `--` before the command sees it.
       list                           Names and backends, never values.
       rm NAME...                     Delete secrets.
       migrate NAME --to dpapi|gpg|age
@@ -249,7 +249,7 @@ function Assert-JbTool {
     $t = Find-JbTool -Name $Name
     if (-not $t) {
         $pkg = if ($Name -eq 'gpg') { 'Git for Windows (it ships gpg)' } else { 'FiloSottile.age' }
-        Write-JbSecretError "$Name is not installed: install $pkg (jbx setup-system -Steps deps)"
+        Write-JbSecretError "$Name is not installed: install $pkg (jrx setup-system -Steps deps)"
     }
     $t
 }
@@ -313,7 +313,7 @@ function Test-JbGpgKey {
     $gpg = Find-JbTool -Name gpg
     if (-not $gpg) { return $false }
     # Any failure, a timeout included, means no usable key: the default falls
-    # back to dpapi rather than hanging jbx secret set.
+    # back to dpapi rather than hanging just-runit secret set.
     $r = Invoke-JbTool -Exe $gpg -Arguments '--batch', '--list-secret-keys', '--with-colons' -TimeoutSec $script:JbProbeTimeoutSec
     if ($r.Code -eq -999) { Write-Verbose "gpg probe: $($r.Err); treating as no gpg key" }
     $r.Code -eq 0 -and ([Text.Encoding]::UTF8.GetString($r.Out) -match '(?m)^sec')
@@ -454,7 +454,7 @@ function Get-JbSecretFile {
     $found = @($script:JbBackends | ForEach-Object { Join-Path $dir "$Name.$_" } |
         Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
     switch ($found.Count) {
-        0 { Write-JbSecretError "no secret '$Name' (see: jbx secret list)" }
+        0 { Write-JbSecretError "no secret '$Name' (see: just-runit secret list)" }
         1 { return $found[0] }
         default {
             $ext = ($found | ForEach-Object { "$Name$([IO.Path]::GetExtension($_))" }) -join ' and '
@@ -574,7 +574,7 @@ function Invoke-JbSecretSet {
     $p = Read-JbOption -Rest $Rest -WithValue 'backend' -Cmd set
     if ($p.Pos.Count -ne 1) {
         Write-JbSecretError $(if ($p.Pos.Count) { 'set takes one NAME; the value comes from the pipeline or a prompt, never an argument' }
-            else { 'usage: jbx secret set NAME [--backend dpapi|gpg|age]' })
+            else { 'usage: just-runit secret set NAME [--backend dpapi|gpg|age]' })
     }
     $name = $p.Pos[0]
     Assert-JbSecretName $name
@@ -607,7 +607,7 @@ function Get-JbSecretText {
 function Invoke-JbSecretGet {
     param([string[]]$Rest)
     $p = Read-JbOption -Rest $Rest -Flags 'show', 'clip' -Cmd get
-    if ($p.Pos.Count -ne 1) { Write-JbSecretError 'usage: jbx secret get NAME --show | --clip' }
+    if ($p.Pos.Count -ne 1) { Write-JbSecretError 'usage: just-runit secret get NAME --show | --clip' }
     $name = $p.Pos[0]
     [void](Get-JbSecretFile $name)
     if (-not $p.Opt['show'] -and -not $p.Opt['clip']) {
@@ -652,12 +652,12 @@ function Resolve-JbCommand {
 function Invoke-JbSecretRun {
     param([string[]]$Rest)
     # PowerShell itself swallows a bare `--` when it calls a function or a
-    # script, so under jbx the separator is -Exec (or a quoted '--'); run
+    # script, so through a function the separator is -Exec (or a quoted '--'); run
     # directly, `--` works as in bash.
     $specs = @(); $i = 0
     while ($i -lt $Rest.Count -and $Rest[$i] -ne '--' -and $Rest[$i] -notmatch '^--?exec$') { $specs += $Rest[$i]; $i++ }
     if ($i -ge $Rest.Count - 1 -or -not $specs) {
-        Write-JbSecretError 'usage: jbx secret run NAME[=VAR]... -Exec CMD [ARGS...]   (or --, when not run through jbx)'
+        Write-JbSecretError 'usage: just-runit secret run NAME[=VAR]... -Exec CMD [ARGS...]   (or --, when not run through a function)'
     }
     $cmdline = @($Rest[($i + 1)..($Rest.Count - 1)])
     $names = @(); $vars = @()
@@ -699,7 +699,7 @@ function Invoke-JbSecretList {
 
 function Invoke-JbSecretRm {
     param([string[]]$Rest)
-    if (-not $Rest) { Write-JbSecretError 'usage: jbx secret rm NAME...' }
+    if (-not $Rest) { Write-JbSecretError 'usage: just-runit secret rm NAME...' }
     $dir = Get-JbSecretDir
     foreach ($name in $Rest) {
         Assert-JbSecretName $name
@@ -751,7 +751,7 @@ function Invoke-JbReencrypt {
 function Invoke-JbSecretMigrate {
     param([string[]]$Rest)
     $p = Read-JbOption -Rest $Rest -WithValue 'to' -Cmd migrate
-    if ($p.Pos.Count -ne 1 -or -not $p.Opt['to']) { Write-JbSecretError 'usage: jbx secret migrate NAME --to dpapi|gpg|age' }
+    if ($p.Pos.Count -ne 1 -or -not $p.Opt['to']) { Write-JbSecretError 'usage: just-runit secret migrate NAME --to dpapi|gpg|age' }
     $name = $p.Pos[0]; $to = $p.Opt['to']
     Assert-JbBackend $to
     $file = Get-JbSecretFile $name
@@ -786,7 +786,7 @@ function Invoke-JbSecret {
         'migrate' { Invoke-JbSecretMigrate $rest }
         'rekey' { Invoke-JbSecretRekey $rest }
         { $_ -in '', '-h', '--help', 'help', '-Help' } { Get-Help $PSCommandPath -Full | Out-Host }
-        default { Write-JbSecretError "unknown command '$cmd' (set get run list rm migrate rekey; jbx secret --help)" }
+        default { Write-JbSecretError "unknown command '$cmd' (set get run list rm migrate rekey; just-runit secret --help)" }
     }
 }
 

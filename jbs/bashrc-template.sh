@@ -16,13 +16,13 @@
 # they are sourced last and survive re-running setup-system.                 #
 #                                                                            #
 # Opt-outs — set these before the source line in ~/.bashrc:                  #
-#   JB_SSH_AUTOADD=0     do not add ~/.ssh keys to the agent                 #
-#   JB_PROMPT=0          leave PS1 alone                                     #
-#   JB_PROMPT_GIT=0      prompt without the git branch (fast in huge repos)  #
-#   JB_PROMPT_COLOR=0    prompt without colour                               #
-#   JB_ALIASES=0         no aliases at all                                   #
-#   JB_SAFE_ALIASES=0    aliases, but no interactive rm/cp/mv guards         #
-#   JB_COMPLETION=0      do not load bash-completion                         #
+#   JRX_SSH_AUTOADD=0     do not add ~/.ssh keys to the agent                 #
+#   JRX_PROMPT=0          leave PS1 alone                                     #
+#   JRX_PROMPT_GIT=0      prompt without the git branch (fast in huge repos)  #
+#   JRX_PROMPT_COLOR=0    prompt without colour                               #
+#   JRX_ALIASES=0         no aliases at all                                   #
+#   JRX_SAFE_ALIASES=0    aliases, but no interactive rm/cp/mv guards         #
+#   JRX_COMPLETION=0      do not load bash-completion                         #
 # ############################################################################
 
 # Interactive shells only — sourcing this from a script is a no-op.
@@ -33,21 +33,21 @@ esac
 
 # Where this file lives; bashrc.d/ and profile.sh are found relative to it.
 if [[ ${BASH_SOURCE[0]} == */* ]]; then
-	JB_DIR="${BASH_SOURCE[0]%/*}"
+	JRX_DIR="${BASH_SOURCE[0]%/*}"
 else
-	JB_DIR="."
+	JRX_DIR="."
 fi
 
 # Pick up the environment half when no login shell has run ~/.profile —
 # the common case for terminal emulators, which start non-login shells.
 # Falls back to the repo filename so the template works uninstalled.
-if [[ -z ${JB_PROFILE:-} ]]; then
-	if [[ -r ${JB_DIR}/profile.sh ]]; then
+if [[ -z ${JRX_PROFILE:-${JB_PROFILE:-}} ]]; then
+	if [[ -r ${JRX_DIR}/profile.sh ]]; then
 		# shellcheck source=/dev/null
-		source "${JB_DIR}/profile.sh"
-	elif [[ -r ${JB_DIR}/profile-template.sh ]]; then
+		source "${JRX_DIR}/profile.sh"
+	elif [[ -r ${JRX_DIR}/profile-template.sh ]]; then
 		# shellcheck source=/dev/null
-		source "${JB_DIR}/profile-template.sh"
+		source "${JRX_DIR}/profile-template.sh"
 	fi
 fi
 
@@ -103,7 +103,7 @@ fi
 # screen and vi-mode editors switch to). Binding only one form leaves the
 # arrows dead in half of your terminals.
 # ---------------------------------------------------------------------------
-if [[ ${JB_READLINE:-1} == 1 ]]; then
+if [[ ${JRX_READLINE:-${JB_READLINE:-1}} == 1 ]]; then
 	bind '"\e[A": history-search-backward' 2>/dev/null
 	bind '"\e[B": history-search-forward' 2>/dev/null
 	bind '"\eOA": history-search-backward' 2>/dev/null
@@ -144,7 +144,7 @@ fi
 # as well as the id_* defaults.
 # ---------------------------------------------------------------------------
 _jb_ssh_add_keys() {
-	[[ ${JB_SSH_AUTOADD:-1} == 1 ]] || return 0
+	[[ ${JRX_SSH_AUTOADD:-${JB_SSH_AUTOADD:-1}} == 1 ]] || return 0
 	[[ -t 0 ]] || return 0 # no terminal, no passphrase prompt
 	command -v ssh-add >/dev/null 2>&1 || return 0
 	command -v ssh-keygen >/dev/null 2>&1 || return 0
@@ -173,7 +173,7 @@ _jb_ssh_add_keys
 # Colour support is probed, never assumed: GNU/BusyBox take --color=auto,
 # BSD (macOS) takes -G and errors on the former.
 # ---------------------------------------------------------------------------
-if [[ ${JB_ALIASES:-1} == 1 ]]; then
+if [[ ${JRX_ALIASES:-${JB_ALIASES:-1}} == 1 ]]; then
 
 	# Probe before aliasing, never after: once `ls` is an alias, testing it
 	# no longer tells you anything about the real binary.
@@ -225,7 +225,7 @@ if [[ ${JB_ALIASES:-1} == 1 ]]; then
 
 	# Guard rails on the three commands that lose data. Bypass any alias
 	# for a single run with a leading backslash: \rm -rf build
-	if [[ ${JB_SAFE_ALIASES:-1} == 1 ]]; then
+	if [[ ${JRX_SAFE_ALIASES:-${JB_SAFE_ALIASES:-1}} == 1 ]]; then
 		# GNU rm -I asks once for a bulk delete instead of once per file;
 		# BSD rm has no such flag, so fall back to -i there.
 		if rm --version >/dev/null 2>&1; then
@@ -260,7 +260,7 @@ mkcd() {
 # without that, long command lines wrap in the wrong place.
 # ---------------------------------------------------------------------------
 _jb_c_rst='' _jb_c_dir='' _jb_c_git='' _jb_c_err='' _jb_c_at=''
-if [[ ${JB_PROMPT_COLOR:-1} == 1 ]] &&
+if [[ ${JRX_PROMPT_COLOR:-${JB_PROMPT_COLOR:-1}} == 1 ]] &&
 	command -v tput >/dev/null 2>&1 &&
 	[[ $(tput colors 2>/dev/null || echo 0) -ge 8 ]]; then
 	_jb_c_rst='\[\e[0m\]'
@@ -325,13 +325,13 @@ _jb_prompt() {
 		fail="${_jb_c_err}[${_jb_fail_mark}${status}]${_jb_c_rst} "
 
 	local git=''
-	[[ ${JB_PROMPT_GIT:-1} == 1 ]] && git=$(_jb_git_ps1)
+	[[ ${JRX_PROMPT_GIT:-${JB_PROMPT_GIT:-1}} == 1 ]] && git=$(_jb_git_ps1)
 
 	PS1="${_jb_title}${fail}${_jb_where}${_jb_c_dir}\\w${_jb_c_rst}"
 	PS1+="${_jb_c_git}${git}${_jb_c_rst}\\$ "
 }
 
-if [[ ${JB_PROMPT:-1} == 1 ]]; then
+if [[ ${JRX_PROMPT:-${JB_PROMPT:-1}} == 1 ]]; then
 	# Prepend, keeping anything already installed, and only once — this
 	# file may be re-sourced by hand without stacking duplicate hooks.
 	case "${PROMPT_COMMAND:-}" in
@@ -347,7 +347,7 @@ fi
 # Skipped when the shell already has it (some distros load it from
 # /etc/profile.d) — loading twice is slow, not harmful.
 # ---------------------------------------------------------------------------
-if [[ ${JB_COMPLETION:-1} == 1 ]] &&
+if [[ ${JRX_COMPLETION:-${JB_COMPLETION:-1}} == 1 ]] &&
 	! shopt -oq posix &&
 	[[ -z ${BASH_COMPLETION_VERSINFO:-} ]]; then
 	for _jb_bc in \
@@ -366,18 +366,18 @@ if [[ ${JB_COMPLETION:-1} == 1 ]] &&
 fi
 
 # ---------------------------------------------------------------------------
-# The `jbx` function: a setup-system run through it is applied to this shell
+# The `jrx` function: a setup-system run through it is applied to this shell
 # rather than asking for a new one (jbx-shell.sh, installed beside this file).
 # ---------------------------------------------------------------------------
-if [[ -r "${JB_DIR}/jbx-shell.sh" ]]; then
+if [[ -r "${JRX_DIR}/jbx-shell.sh" ]]; then
 	# shellcheck source=/dev/null
-	source "${JB_DIR}/jbx-shell.sh"
+	source "${JRX_DIR}/jbx-shell.sh"
 fi
 
 # ---------------------------------------------------------------------------
 # Local extensions — yours, loaded last, never overwritten by setup-system.
 # ---------------------------------------------------------------------------
-for _jb_rc in "${JB_DIR}/bashrc.d/"*.sh; do
+for _jb_rc in "${JRX_DIR}/bashrc.d/"*.sh; do
 	if [[ -r ${_jb_rc} ]]; then
 		# shellcheck source=/dev/null
 		source "${_jb_rc}"
@@ -387,5 +387,5 @@ unset _jb_rc
 
 # Marker for anything that needs to know this file has been applied.
 # shellcheck disable=SC2034
-JB_BASHRC=1
+JRX_BASHRC=1 JB_BASHRC=1 # jb-compat: either name marks this shell
 return 0

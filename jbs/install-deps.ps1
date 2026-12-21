@@ -266,7 +266,7 @@ if (-not $winget -and -not $DryRun) {
         'irm https://just-buildit.github.io/get-jb.ps1 | iex')
     exit 1
 }
-if (-not $winget -and $DryRun -and -not (Test-Path Env:JB_WINGET)) {
+if (-not $winget -and $DryRun -and -not ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET))) { # jb-compat
     Write-Note 'winget is missing: a real run would install App Installer first'
 }
 if (-not $winget) { $winget = 'winget' }

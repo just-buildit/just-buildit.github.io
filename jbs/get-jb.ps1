@@ -1,23 +1,23 @@
 <#
 .SYNOPSIS
-    Install jbx (just-runit) on native Windows from PowerShell. No bash, no
+    Install jrx (just-runit) on native Windows from PowerShell. No bash, no
     Git for Windows, no MSYS2.
 
 .DESCRIPTION
     The PowerShell front door:
 
         irm https://just-buildit.github.io/get-jb.ps1 | iex
-        jbx setup-system
+        jrx setup-system
 
     This script:
 
       1. Makes sure PowerShell 7 is here, installing Microsoft.PowerShell
-         with winget when it is not. The scripts jbx runs need it, and this
+         with winget when it is not. The scripts jrx runs need it, and this
          script itself runs in Windows PowerShell 5.1 on a bare machine, so
          it cannot assume it.
-      2. Downloads just-runit.ps1 -- the native jbx -- from the same mirror
+      2. Downloads just-runit.ps1 -- the native jrx -- from the same mirror
          the scripts come from, to %LOCALAPPDATA%\just-bashit\.
-      3. Writes jbx and just-runit FUNCTIONS into a marked block of the
+      3. Writes jrx and just-runit FUNCTIONS into a marked block of the
          PowerShell profile, and defines them in this session too. Each is
          one line: it calls just-runit.ps1 with the arguments it was given.
 
@@ -30,23 +30,23 @@
 
     What is NOT installed, deliberately: bash, Git for Windows, and uv. An
     earlier version of this script found Git for Windows' bash (installing
-    it when absent), ran get-jb.sh in it and forwarded every jbx call into
+    it when absent), ran get-jb.sh in it and forwarded every jrx call into
     it through environment variables to survive MSYS's argument mangling.
     All of that is gone: just-runit.ps1 runs PowerShell scripts directly.
     A bash script or a function call has no meaning without bash and is
-    refused with a pointer to WSL. `jbx setup-system` installs git and uv.
+    refused with a pointer to WSL. `jrx setup-system` installs git and uv.
 
     The profile. $PROFILE.CurrentUserAllHosts differs between Windows
     PowerShell 5.1 (Documents\WindowsPowerShell\profile.ps1) and PowerShell
     7 (Documents\PowerShell\profile.ps1), so the block is written to BOTH:
     a machine that only has 5.1 today gets pwsh 7 from this script, and
-    jbx should work there the moment it is installed. Documents is always
+    jrx should work there the moment it is installed. Documents is always
     the LOCAL one, %USERPROFILE%\Documents, never a folder OneDrive
     redirects it to: OneDrive is unreliable, and a profile there can be an
     online-only placeholder nothing can read (#202). While Documents is
     still redirected, PowerShell reads its profile from there instead, so
-    a warning names `jbx setup-system -Steps folders`, which moves it back
-    (#204). JB_PS_PROFILE names the file to use instead (tests, or a
+    a warning names `jrx setup-system -Steps folders`, which moves it back
+    (#204). JRX_PS_PROFILE names the file to use instead (tests, or a
     custom profile).
 
     A profile that cannot be read is never written: its content may exist
@@ -54,28 +54,28 @@
     Documents folder OneDrive still redirects after it was uninstalled --
     reading it needs OneDrive, and it is not running (#202). Each such
     profile is named on one line with the fix; the other profile, the
-    runner and this session's jbx are still set up, and the run then ends
+    runner and this session's jrx are still set up, and the run then ends
     in one thrown error naming every profile it skipped.
 
-    Upgrading from the bash-backed jbx. The marked block is replaced in
-    place, so a profile that has the old block gets the new one. The old
-    ~/.local/bin/jbx and the Git for Windows it ran in are left alone: Git
-    Bash users still use them.
+    Upgrading from the old bash-backed runner. The marked block is replaced
+    in place, so a profile that has the old block gets the new one. The old
+    launcher in ~/.local/bin and the Git for Windows it ran in are left
+    alone: Git Bash users still use them.
 
     Environment:
-      JB_PS_PROFILE   the profile file(s) to write, separated like PATH
+      JRX_PS_PROFILE   the profile file(s) to write, separated like PATH
                       (default: both editions')
-      JB_JBS_BASE     where just-runit.ps1 comes from: an http(s) URL, a
+      JRX_JBS_BASE     where just-runit.ps1 comes from: an http(s) URL, a
                       file:// URL or a directory (tests)
                       (default https://just-buildit.github.io/jbs)
-      JB_RUNNER_DIR   where just-runit.ps1 is installed
+      JRX_RUNNER_DIR   where just-runit.ps1 is installed
                       (default %LOCALAPPDATA%\just-bashit)
-      JB_WINGET       use this winget; empty means "no winget" (tests)
+      JRX_WINGET       use this winget; empty means "no winget" (tests)
 
 .EXAMPLE
     irm https://just-buildit.github.io/get-jb.ps1 | iex
 
-    Install, then `jbx setup-system` sets up the rest of the machine.
+    Install, then `jrx setup-system` sets up the rest of the machine.
 
 .NOTES
     Windows PowerShell 5.1 runs a profile only when the execution policy
@@ -115,10 +115,10 @@ function Test-JbWindows {
 function Find-JbWinget {
     <#
     .SYNOPSIS
-        The winget to run, or nothing. JB_WINGET overrides; set and empty
+        The winget to run, or nothing. JRX_WINGET overrides; set and empty
         means there is none.
     #>
-    if (Test-Path Env:JB_WINGET) { return $env:JB_WINGET }
+    if ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET)) { return $(if (Test-Path Env:JRX_WINGET) { $env:JRX_WINGET } else { $env:JB_WINGET }) } # jb-compat
     $w = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if ($w) { $w.Source }
@@ -194,7 +194,7 @@ function Get-JbRunnerPath {
     .SYNOPSIS
         Where just-runit.ps1 is installed.
     #>
-    $dir = $env:JB_RUNNER_DIR
+    $dir = $(if ($env:JRX_RUNNER_DIR) { $env:JRX_RUNNER_DIR } else { $env:JB_RUNNER_DIR })
     if (-not $dir) {
         $base = $env:LOCALAPPDATA
         if (-not $base) { $base = Join-Path $HOME '.local/share' }
@@ -244,7 +244,7 @@ function Install-JbRunner {
         error that names no cause.
     #>
     param([Parameter(Mandatory)][string]$Path)
-    $base = $env:JB_JBS_BASE
+    $base = $(if ($env:JRX_JBS_BASE) { $env:JRX_JBS_BASE } else { $env:JB_JBS_BASE })
     if (-not $base) { $base = $JbDefaultBase }
     $url = $base.TrimEnd('/', '\') + '/just-runit.ps1'
     try {
@@ -259,13 +259,13 @@ function Install-JbRunner {
 function Get-JbProfileBlock {
     <#
     .SYNOPSIS
-        The lines between the markers: jbx and just-runit as functions that
+        The lines between the markers: jrx and just-runit as functions that
         call just-runit.ps1.
     .DESCRIPTION
         One line each, forwarding pipeline input when there is any, `global:` so the same text defines them in this
         session (from inside a function) and in a profile. The function
         takes no param block on purpose: `$args` then carries every
-        argument exactly as typed, so `jbx setup-system -DryRun` reaches
+        argument exactly as typed, so `jrx setup-system -DryRun` reaches
         the script with -DryRun still a plain string, not bound to
         anything here, and an unquoted `-Steps ssh,git` arrives as an
         array that just-runit.ps1 joins with a comma.
@@ -279,9 +279,9 @@ function Get-JbProfileBlock {
     param([Parameter(Mandatory)][string]$Runner)
     $r = $Runner -replace "'", "''"
     $lines = @(
-        '# jbx runs PowerShell scripts through just-runit.ps1; no bash is involved.'
+        '# jrx runs PowerShell scripts through just-runit.ps1; no bash is involved.'
         '# Written by get-jb.ps1 (https://just-buildit.github.io/get-jb.ps1);'
-        '# re-run it to refresh this block, or delete the block to remove jbx.'
+        '# re-run it to refresh this block, or delete the block to remove jrx.'
     )
     foreach ($name in 'jrx', 'jbx', 'just-runit') {
         # Pipeline input reaches the runner only when there is some: a bare
@@ -295,9 +295,9 @@ function Get-JbProfileBlock {
 function Get-JbProfilePath {
     <#
     .SYNOPSIS
-        The profile files the jbx block goes in.
+        The profile files the jrx block goes in.
     .DESCRIPTION
-        JB_PS_PROFILE, when set, names the only ones: one path, or several
+        JRX_PS_PROFILE, when set, names the only ones: one path, or several
         separated like PATH (`;` on Windows, `:` elsewhere). On Windows,
         otherwise, the CurrentUserAllHosts profile of both editions -- 5.1
         and 7 read different files -- under the LOCAL Documents,
@@ -306,7 +306,7 @@ function Get-JbProfilePath {
         Linux or macOS), this host's own.
 
         -Documents names the Documents folder instead, and then only it
-        decides: both editions' profiles under it, whatever JB_PS_PROFILE
+        decides: both editions' profiles under it, whatever JRX_PS_PROFILE
         says. windows-folders.ps1 asks this way about a Documents folder
         Windows may not resolve yet -- the local one it moves Documents
         back to, or the OneDrive one it cannot move (#204) -- so the
@@ -316,8 +316,8 @@ function Get-JbProfilePath {
     #>
     param([string]$Documents)
     if (-not $Documents) {
-        if ($env:JB_PS_PROFILE) {
-            return @($env:JB_PS_PROFILE -split [regex]::Escape([IO.Path]::PathSeparator) |
+        if ($(if ($env:JRX_PS_PROFILE) { $env:JRX_PS_PROFILE } else { $env:JB_PS_PROFILE })) {
+            return @($(if ($env:JRX_PS_PROFILE) { $env:JRX_PS_PROFILE } else { $env:JB_PS_PROFILE }) -split [regex]::Escape([IO.Path]::PathSeparator) |
                 Where-Object { $_ })
         }
         if (-not (Test-JbWindows)) { return $PROFILE.CurrentUserAllHosts }
@@ -507,9 +507,9 @@ function Write-JbProfileAll {
             Write-Warning $why
             $p
         } elseif ($created) {
-            Write-Information "  ok  created local profile $p, with the jbx function"
+            Write-Information "  ok  created local profile $p, with the jrx function"
         } else {
-            Write-Information "  ok  jbx function in $p"
+            Write-Information "  ok  jrx function in $p"
         }
     }
 }
@@ -551,10 +551,10 @@ function Install-JustBashit {
 
     Write-JbBanner
     $winget = Find-JbWinget
-    # No winget: put App Installer there, unless JB_WINGET is set (a test
+    # No winget: put App Installer there, unless JRX_WINGET is set (a test
     # steering, or "no winget" on purpose). Failure is not fatal; the pwsh
     # warning below names the manual command.
-    if (-not $winget -and -not (Test-Path Env:JB_WINGET)) {
+    if (-not $winget -and -not ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET))) { # jb-compat
         Write-Information '  ->  winget is missing; installing App Installer'
         try { Install-JbWingetFromStore } catch {
             Write-Warning "could not install winget (App Installer): $($_.Exception.Message)"
@@ -567,7 +567,7 @@ function Install-JustBashit {
     }
 
     # -- PowerShell 7 ---------------------------------------------------------
-    # The scripts jbx runs need it. Not fatal when it cannot be had here: jbx
+    # The scripts jrx runs need it. Not fatal when it cannot be had here: jrx
     # itself works from 5.1, and the error a script gives names the command.
     $pwsh = Find-JbPwsh
     if ($pwsh) {
@@ -579,11 +579,11 @@ function Install-JustBashit {
             Write-Information "  ok  pwsh: $pwsh"
         } else {
             Write-Warning ('PowerShell 7 was installed but is not found yet; open a new ' +
-                'window if jbx then says it needs PowerShell 7')
+                'window if jrx then says it needs PowerShell 7')
         }
     } else {
         Write-Warning ('PowerShell 7 is not installed and there is no winget to install ' +
-            'it with. jbx runs scripts that need it: winget install --id Microsoft.PowerShell -e')
+            'it with. jrx runs scripts that need it: winget install --id Microsoft.PowerShell -e')
     }
 
     # -- just-runit.ps1 ---------------------------------------------------------
@@ -595,7 +595,7 @@ function Install-JustBashit {
     $skipped = @(Write-JbProfileAll -Path @(Get-JbProfilePath) -Body $block)
     . ([scriptblock]::Create($block -join "`n"))
 
-    if ((Test-JbWindows) -and -not $env:JB_PS_PROFILE) {
+    if ((Test-JbWindows) -and -not $(if ($env:JRX_PS_PROFILE) { $env:JRX_PS_PROFILE } else { $env:JB_PS_PROFILE })) {
         # The profile went in the local Documents; PowerShell reads the one
         # under Documents as Windows resolves it. Different means a
         # redirect (OneDrive's Known Folder Move) is still in place.
@@ -603,8 +603,8 @@ function Install-JustBashit {
         $resolved = [Environment]::GetFolderPath('MyDocuments')
         if ($resolved -and ($resolved.TrimEnd('\') -ne $local.TrimEnd('\'))) {
             Write-Warning ("Documents is redirected to $resolved, so new PowerShell " +
-                "sessions will not load jbx from $local. Move it back: " +
-                'jbx setup-system -Steps folders')
+                "sessions will not load jrx from $local. Move it back: " +
+                'jrx setup-system -Steps folders')
         }
     }
     $policy = $null
@@ -617,13 +617,13 @@ function Install-JustBashit {
         try { $policy = Get-ExecutionPolicy } catch { $policy = $null }
         if ($policy -eq 'Restricted' -or $policy -eq 'AllSigned' -or $policy -eq 'Undefined') {
             Write-Warning ("this PowerShell's execution policy ($policy) will not run " +
-                'your profile or just-runit.ps1, so new sessions will not have jbx. ' +
+                'your profile or just-runit.ps1, so new sessions will not have jrx. ' +
                 'To allow it: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned')
         }
     }
 
     # -- prove it ---------------------------------------------------------------
-    # just-runit, not jbx: the subcommands (--version, cache, ...) are the
+    # just-runit, not jrx: the subcommands (--version, cache, ...) are the
     # just-runit name's alone, and this proves the second function too.
     # Under a policy that blocks scripts the session cannot load the runner
     # at all and the call throws; the warning above already said why, and
@@ -642,7 +642,7 @@ function Install-JustBashit {
         if (-not ($blocked -or $denied)) { throw }
         $shown = if ($policy) { $policy } else { 'unknown' }
         Write-Warning ("installed, but this session's execution policy ($shown) " +
-            'blocks the runner, so jbx was not tried. Run: ' +
+            'blocks the runner, so jrx was not tried. Run: ' +
             'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   then open a new window.')
         $global:LASTEXITCODE = 0
     }
@@ -650,7 +650,7 @@ function Install-JustBashit {
         throw "get-jb.ps1: just-runit.ps1 was installed but did not run (exit $LASTEXITCODE)."
     }
     if ($skipped.Count -gt 0) {
-        throw ("get-jb.ps1: jbx works in this session, but its function was " +
+        throw ("get-jb.ps1: jrx works in this session, but its function was " +
             "NOT added to $($skipped -join ', ') (see the warning above), so " +
             "new sessions reading that profile will not have it. Fix it as " +
             "the warning says and re-run.")
@@ -658,8 +658,8 @@ function Install-JustBashit {
     Write-Information ''
     Write-Information '  just-runit is ready, in this session and in new ones.'
     Write-Information ''
-    Write-Information '  jbx setup-system -DryRun                  see the plan for this machine'
-    Write-Information '  jbx setup-system                          set up this machine'
+    Write-Information '  jrx setup-system -DryRun                  see the plan for this machine'
+    Write-Information '  jrx setup-system                          set up this machine'
     Write-Information ''
 }
 
@@ -670,7 +670,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 try {
     Install-JustBashit
 } finally {
-    # `irm | iex` runs in the caller's scope: leave only jbx and just-runit
+    # `irm | iex` runs in the caller's scope: leave only jrx and just-runit
     # behind.
     foreach ($f in 'Get-JbWingetFlag', 'Test-JbWindows', 'Find-JbWinget',
         'Install-JbWingetPackage', 'Find-JbPwsh', 'Get-JbRunnerPath',

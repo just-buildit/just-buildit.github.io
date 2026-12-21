@@ -18,63 +18,63 @@ _SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_S
 
 # Every default is an environment variable, so the LaunchDaemon, a test and a
 # person at a shell all configure it the same way.
-ORG="${JB_RUNNER_ORG:-just-buildit}"
+ORG="${JRX_RUNNER_ORG:-${JB_RUNNER_ORG:-just-buildit}}"
 # The org each slot registers to, in slot order: one org serves every slot,
 # two give one slot each. ORG is what a slot's own subshell sets from this.
-ORGS="${JB_RUNNER_ORGS:-${ORG}}"
-# JB_RUNNER_ORG's PAT. A fine-grained PAT has one resource owner, so each
+ORGS="${JRX_RUNNER_ORGS:-${JB_RUNNER_ORGS:-${ORG}}}"
+# JRX_RUNNER_ORG's PAT. A fine-grained PAT has one resource owner, so each
 # other org has its own, token.<org> beside this file (see _token_file).
-TOKEN_FILE="${JB_RUNNER_TOKEN_FILE:-${HOME}/.config/jb-runner/token}"
+TOKEN_FILE="${JRX_RUNNER_TOKEN_FILE:-${JB_RUNNER_TOKEN_FILE:-${HOME}/.config/jb-runner/token}}"
 TOKEN_ORG="${ORG}"
 # Pinned by digest: `latest` is rebuilt upstream, and an image that changes
 # under a CI fleet is a build that changes for no reason in the diff.
-BASE="${JB_RUNNER_BASE:-ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f2d55727792d534a2125b0032466563dcc8e58fd}"
-IMAGE="${JB_RUNNER_IMAGE:-jb-base}"
+BASE="${JRX_RUNNER_BASE:-${JB_RUNNER_BASE:-ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f2d55727792d534a2125b0032466563dcc8e58fd}}"
+IMAGE="${JRX_RUNNER_IMAGE:-${JB_RUNNER_IMAGE:-jb-base}}"
 # actions/runner. --disableupdate means GitHub stops sending jobs to a runner
 # more than 30 days behind the latest release, so re-pin and re-run `image`
 # at least that often.
-RUNNER_VERSION="${JB_RUNNER_VERSION:-2.338.2}"
-RUNNER_SHA256="${JB_RUNNER_SHA256:-25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388}"
-CPU="${JB_RUNNER_CPU:-4}"
-MEMORY="${JB_RUNNER_MEMORY:-6144}"
+RUNNER_VERSION="${JRX_RUNNER_VERSION:-${JB_RUNNER_VERSION:-2.338.2}}"
+RUNNER_SHA256="${JRX_RUNNER_SHA256:-${JB_RUNNER_SHA256:-25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388}}"
+CPU="${JRX_RUNNER_CPU:-${JB_RUNNER_CPU:-4}}"
+MEMORY="${JRX_RUNNER_MEMORY:-${JB_RUNNER_MEMORY:-6144}}"
 # How many jobs run at once, each in its own VM. Apple's macOS licence
 # allows two macOS VMs per Mac, so 2 is the ceiling. Two at 4 cores and
 # 6 GB leave this Mac about 2 cores and 4 GB of its own.
-VMS="${JB_RUNNER_VMS:-2}"
-BREW="${JB_RUNNER_BREW:-jq}"
-LABELS="${JB_RUNNER_LABELS:-self-hosted,macOS,ARM64}"
-PREFIX="${JB_RUNNER_PREFIX:-jb-job}"
-API="${JB_RUNNER_API:-https://api.github.com}"
-BOOT_TIMEOUT="${JB_RUNNER_BOOT_TIMEOUT:-300}"
-TART="${JB_RUNNER_TART:-tart}"
+VMS="${JRX_RUNNER_VMS:-${JB_RUNNER_VMS:-2}}"
+BREW="${JRX_RUNNER_BREW:-${JB_RUNNER_BREW:-jq}}"
+LABELS="${JRX_RUNNER_LABELS:-${JB_RUNNER_LABELS:-self-hosted,macOS,ARM64}}"
+PREFIX="${JRX_RUNNER_PREFIX:-${JB_RUNNER_PREFIX:-jb-job}}"
+API="${JRX_RUNNER_API:-${JB_RUNNER_API:-https://api.github.com}}"
+BOOT_TIMEOUT="${JRX_RUNNER_BOOT_TIMEOUT:-${JB_RUNNER_BOOT_TIMEOUT:-300}}"
+TART="${JRX_RUNNER_TART:-${JB_RUNNER_TART:-tart}}"
 # Every VM boots under Softnet with these blocked, so a job reaches the
 # internet and nothing private: not this Mac (the VM's gateway is in one of
 # these ranges, picked fresh each boot), not the LAN, not the tailnet
 # (100.64.0.0/10). Softnet already drops non-global IPv4 except the gateway;
 # this closes the gateway too. The VM's DNS is then public (see `image`).
-NET_BLOCK="${JB_RUNNER_NET_BLOCK:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10}"
-DNS="${JB_RUNNER_DNS:-1.1.1.1 8.8.8.8}"
+NET_BLOCK="${JRX_RUNNER_NET_BLOCK:-${JB_RUNNER_NET_BLOCK:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10}}"
+DNS="${JRX_RUNNER_DNS:-${JB_RUNNER_DNS:-1.1.1.1 8.8.8.8}}"
 # The one softnet tart may run. Tart finds softnet on PATH, and the daemon's
 # PATH starts with ~/.local/bin, which this user can write: a softnet planted
 # there would run in place of the filter. So tart gets this binary's
 # directory first on its PATH, and the binary and every directory above it
 # must be root's alone.
-SOFTNET="${JB_RUNNER_SOFTNET:-/usr/local/bin/softnet}"
+SOFTNET="${JRX_RUNNER_SOFTNET:-${JB_RUNNER_SOFTNET:-/usr/local/bin/softnet}}"
 # Owners trusted for SOFTNET and its directories besides root. Root only by
 # default; the tests, which cannot make root-owned files, add their own uid.
-TRUSTED_UID="${JB_RUNNER_TRUSTED_UID:-0}"
+TRUSTED_UID="${JRX_RUNNER_TRUSTED_UID:-${JB_RUNNER_TRUSTED_UID:-0}}"
 # This host's short name, in every VM and runner name: two hosts registering
 # `jb-job-<epoch>` with --replace would replace each other's runners.
-HOST_TAG="${JB_RUNNER_HOST_TAG:-$(hostname -s | tr '[:upper:]' '[:lower:]')}"
+HOST_TAG="${JRX_RUNNER_HOST_TAG:-${JB_RUNNER_HOST_TAG:-$(hostname -s | tr '[:upper:]' '[:lower:]')}}"
 # Held by `run` and `image`, which must not overlap: a second `run` sweeps
 # the first one's live VM as stale, and `image` renames the image under a
 # clone in progress.
-LOCK_DIR="${JB_RUNNER_LOCK:-${HOME}/.local/state/jb-runner.lock}"
+LOCK_DIR="${JRX_RUNNER_LOCK:-${JB_RUNNER_LOCK:-${HOME}/.local/state/jb-runner.lock}}"
 
 DAEMON_LABEL="io.github.just-buildit.runner-host"
-DAEMON_PLIST="${JB_RUNNER_PLIST:-/Library/LaunchDaemons/${DAEMON_LABEL}.plist}"
-INSTALL_DIR="${JB_RUNNER_INSTALL_DIR:-${HOME}/.local/libexec/jb-runner}"
-LOG_FILE="${JB_RUNNER_LOG:-${HOME}/Library/Logs/jb-runner.log}"
+DAEMON_PLIST="${JRX_RUNNER_PLIST:-${JB_RUNNER_PLIST:-/Library/LaunchDaemons/${DAEMON_LABEL}.plist}}"
+INSTALL_DIR="${JRX_RUNNER_INSTALL_DIR:-${JB_RUNNER_INSTALL_DIR:-${HOME}/.local/libexec/jb-runner}}"
+LOG_FILE="${JRX_RUNNER_LOG:-${JB_RUNNER_LOG:-${HOME}/Library/Logs/jb-runner.log}}"
 
 DRY_RUN=0
 ONCE=0
@@ -93,9 +93,9 @@ read -r -d '' HELP <<-'EOF' || true
 
 	Commands:
 	  image      Build the clean image: clone the pinned base, install the
-	             pinned actions/runner and JB_RUNNER_BREW packages into it,
-	             and save it as JB_RUNNER_IMAGE. Re-run to upgrade.
-	  run        The job loop, forever, in JB_RUNNER_VMS slots at once: each
+	             pinned actions/runner and JRX_RUNNER_BREW packages into it,
+	             and save it as JRX_RUNNER_IMAGE. Re-run to upgrade.
+	  run        The job loop, forever, in JRX_RUNNER_VMS slots at once: each
 	             mints its own registration token for its org, clones the
 	             image, boots it, runs one job, deletes the VM. What the
 	             LaunchDaemon runs. --once stops after one VM per slot.
@@ -110,26 +110,26 @@ read -r -d '' HELP <<-'EOF' || true
 	  --once          With `run`: one VM per slot, then exit.
 
 	Environment (defaults in brackets):
-	  JB_RUNNER_ORG         org the runners register to [just-buildit]
-	  JB_RUNNER_ORGS        one org per slot, comma-separated, slot 1 first;
-	                        one org serves every slot [JB_RUNNER_ORG]
-	  JB_RUNNER_TOKEN_FILE  JB_RUNNER_ORG's fine-grained PAT, org
+	  JRX_RUNNER_ORG         org the runners register to [just-buildit]
+	  JRX_RUNNER_ORGS        one org per slot, comma-separated, slot 1 first;
+	                        one org serves every slot [JRX_RUNNER_ORG]
+	  JRX_RUNNER_TOKEN_FILE  JRX_RUNNER_ORG's fine-grained PAT, org
 	                        "Self-hosted runners: Read and write"
 	                        [~/.config/jb-runner/token]; any other org's is
 	                        token.<org> in the same directory
-	  JB_RUNNER_BASE        Tart base image, pinned by digest
-	  JB_RUNNER_IMAGE       the clean image's local name [jb-base]
-	  JB_RUNNER_VERSION     actions/runner version, with JB_RUNNER_SHA256
-	  JB_RUNNER_VMS         jobs at once, one VM each; 1 or 2 [2]
-	  JB_RUNNER_CPU / JB_RUNNER_MEMORY  per VM [4 / 6144 MB]
-	  JB_RUNNER_NET_BLOCK   CIDRs no VM may reach [RFC 1918, 100.64.0.0/10]
-	  JB_RUNNER_DNS         the image's DNS servers [1.1.1.1 8.8.8.8]
-	  JB_RUNNER_SOFTNET     the softnet tart runs [/usr/local/bin/softnet];
+	  JRX_RUNNER_BASE        Tart base image, pinned by digest
+	  JRX_RUNNER_IMAGE       the clean image's local name [jb-base]
+	  JRX_RUNNER_VERSION     actions/runner version, with JRX_RUNNER_SHA256
+	  JRX_RUNNER_VMS         jobs at once, one VM each; 1 or 2 [2]
+	  JRX_RUNNER_CPU / JRX_RUNNER_MEMORY  per VM [4 / 6144 MB]
+	  JRX_RUNNER_NET_BLOCK   CIDRs no VM may reach [RFC 1918, 100.64.0.0/10]
+	  JRX_RUNNER_DNS         the image's DNS servers [1.1.1.1 8.8.8.8]
+	  JRX_RUNNER_SOFTNET     the softnet tart runs [/usr/local/bin/softnet];
 	                        setuid, and it and its directories root's alone
-	  JB_RUNNER_HOST_TAG    in every VM and runner name [hostname -s]
-	  JB_RUNNER_LOCK        held by run and image [~/.local/state/jb-runner.lock]
-	  JB_RUNNER_BREW        packages added to the image [jq]
-	  JB_RUNNER_LABELS      runner labels [self-hosted,macOS,ARM64]; one
+	  JRX_RUNNER_HOST_TAG    in every VM and runner name [hostname -s]
+	  JRX_RUNNER_LOCK        held by run and image [~/.local/state/jb-runner.lock]
+	  JRX_RUNNER_BREW        packages added to the image [jq]
+	  JRX_RUNNER_LABELS      runner labels [self-hosted,macOS,ARM64]; one
 	                        shaped like a GitHub-hosted image (ubuntu-*,
 	                        macos-*, windows-*) is refused
 
@@ -197,7 +197,7 @@ done
 # ── Preconditions ───────────────────────────────────────────────────────────
 
 _need_macos() {
-	[[ "${JB_RUNNER_OS:-$(uname -s)}" == Darwin ]] ||
+	[[ "${JRX_RUNNER_OS:-${JB_RUNNER_OS:-$(uname -s)}}" == Darwin ]] ||
 		_die "macOS only: Tart runs on Apple's Virtualization.framework"
 }
 
@@ -230,7 +230,7 @@ _need_safe_labels() {
 # 1 or 2: Apple's licence allows two macOS VMs per Mac, and 0 runs nothing.
 _need_vms() {
 	[[ ${VMS} =~ ^[12]$ ]] ||
-		_die "JB_RUNNER_VMS is ${VMS}; it must be 1 or 2 (Apple's licence allows two macOS VMs per Mac)"
+		_die "JRX_RUNNER_VMS is ${VMS}; it must be 1 or 2 (Apple's licence allows two macOS VMs per Mac)"
 }
 
 # ORGS as a list, ORG_LIST: each a GitHub org name (it goes into API paths
@@ -245,12 +245,12 @@ _need_orgs() {
 		o="${o#"${o%%[![:space:]]*}"}"
 		o="${o%"${o##*[![:space:]]}"}"
 		[[ ${o} =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$ ]] ||
-			_die "JB_RUNNER_ORGS: ${o:-an empty entry} is not a GitHub org name"
+			_die "JRX_RUNNER_ORGS: ${o:-an empty entry} is not a GitHub org name"
 		ORG_LIST+=("${o}")
 	done
-	((${#ORG_LIST[@]} > 0)) || _die "JB_RUNNER_ORGS names no org"
+	((${#ORG_LIST[@]} > 0)) || _die "JRX_RUNNER_ORGS names no org"
 	((${#ORG_LIST[@]} == 1 || ${#ORG_LIST[@]} == VMS)) ||
-		_die "JB_RUNNER_ORGS names ${#ORG_LIST[@]} orgs for ${VMS} slot(s); give one org, or one per slot (JB_RUNNER_VMS)"
+		_die "JRX_RUNNER_ORGS names ${#ORG_LIST[@]} orgs for ${VMS} slot(s); give one org, or one per slot (JRX_RUNNER_VMS)"
 }
 
 # The org slot N (1-based) registers to.
@@ -263,7 +263,7 @@ _slot_org() { # N
 }
 
 # An org's PAT: token.<org> beside TOKEN_FILE when there is one, else
-# TOKEN_FILE for JB_RUNNER_ORG alone. Another org never falls back to it:
+# TOKEN_FILE for JRX_RUNNER_ORG alone. Another org never falls back to it:
 # that would send one org's PAT to another's API, and fail there.
 _token_file() { # ORG
 	local f
@@ -335,7 +335,7 @@ _need_token() { # FILE
 	# A symlink's own mode is 777, whatever it points at, and who can
 	# replace the link is a question about its directory. Name the file.
 	[[ ! -L ${f} ]] ||
-		_die "${f} is a symlink; point JB_RUNNER_TOKEN_FILE at the file itself"
+		_die "${f} is a symlink; point JRX_RUNNER_TOKEN_FILE at the file itself"
 	local mode owner
 	IFS=' ' read -r mode owner < <(stat -c '%a %U' "${f}" 2>/dev/null ||
 		stat -f '%Lp %Su' "${f}")
@@ -564,7 +564,7 @@ _one_job() { # SLOT
 	}
 	# A clone keeps the image's CPU and memory, which `image` set from
 	# CPU and MEMORY when it was built: an image built before a change to
-	# either, or before JB_RUNNER_MEMORY's default fell to 6144, would boot
+	# either, or before JRX_RUNNER_MEMORY's default fell to 6144, would boot
 	# two 8 GB VMs on a 16 GB Mac. So each VM is sized as configured now.
 	"${TART}" set "${vm}" --cpu "${CPU}" --memory "${MEMORY}" || {
 		_cleanup
@@ -736,7 +736,7 @@ _plist_env() {
 		LOCK_DIR) k=LOCK ;;
 		*) ;;
 		esac
-		printf '<key>JB_RUNNER_%s</key><string>%s</string>\n' "${k}" "${v}"
+		printf '<key>JRX_RUNNER_%s</key><string>%s</string>\n' "${k}" "${v}"
 	done
 }
 
@@ -772,8 +772,8 @@ _plist() {
 
 cmd_install() {
 	# Under sudo, `id -un` is root and the daemon would run jobs as root.
-	# JB_RUNNER_EUID stands in for EUID in the tests, which cannot be root.
-	[[ ${JB_RUNNER_EUID:-${EUID}} -ne 0 ]] || _die "run install as the runner's user, not root; it calls sudo itself"
+	# JRX_RUNNER_EUID stands in for EUID in the tests, which cannot be root.
+	[[ ${JRX_RUNNER_EUID:-${JB_RUNNER_EUID:-${EUID}}} -ne 0 ]] || _die "run install as the runner's user, not root; it calls sudo itself"
 	_need_safe_labels
 	_need_vms
 	_need_orgs

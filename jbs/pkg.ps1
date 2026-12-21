@@ -25,8 +25,8 @@
     exists.
 
     Environment (tests):
-      JB_WINGET    use this winget; empty means "no winget"
-      JB_VSWHERE   use this vswhere; empty means "no Visual Studio"
+      JRX_WINGET    use this winget; empty means "no winget"
+      JRX_VSWHERE   use this vswhere; empty means "no Visual Studio"
 #>
 
 Set-StrictMode -Version Latest
@@ -50,15 +50,16 @@ function Get-JbWinget {
     .SYNOPSIS
         The winget to run, or nothing when there is none.
     .DESCRIPTION
-        JB_WINGET wins when it is set at all, including set to empty, which
+        JRX_WINGET wins when it is set at all, including set to empty, which
         means "pretend there is no winget": that is how a test reaches the
         no-winget branch on a machine that has one.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    if (Test-Path Env:JB_WINGET) {
-        if ($env:JB_WINGET) { return $env:JB_WINGET }
+    if ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET)) { # jb-compat: set at all, either name
+        $w = $(if (Test-Path Env:JRX_WINGET) { $env:JRX_WINGET } else { $env:JB_WINGET }) # jb-compat
+        if ($w) { return $w }
         return
     }
     $cmd = Get-Command winget -CommandType Application `
@@ -103,7 +104,7 @@ function Install-JbWinget {
         The winget to run, installing App Installer first when there is none.
         Nothing when it still cannot be had; the caller says what to do.
     .DESCRIPTION
-        Never touches a machine that has winget. JB_WINGET set at all (even
+        Never touches a machine that has winget. JRX_WINGET set at all (even
         to empty, "pretend there is none") means a test is steering, so the
         real installer is not run unless the test passes its own -Installer.
     .PARAMETER Installer
@@ -118,7 +119,7 @@ function Install-JbWinget {
     $have = Get-JbWinget
     if ($have) { return $have }
     if (-not $Installer) {
-        if (Test-Path Env:JB_WINGET) { return }
+        if ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET)) { return } # jb-compat
         $Installer = { Install-JbWingetFromStore }
     }
     try { & $Installer } catch {
@@ -185,13 +186,14 @@ function Get-JbVswhere {
     .DESCRIPTION
         The Visual Studio Installer puts vswhere at a fixed place under
         Program Files (x86) for every edition, which is how Microsoft
-        documents finding it. JB_VSWHERE overrides, for tests.
+        documents finding it. JRX_VSWHERE overrides, for tests.
     #>
     [CmdletBinding()]
     [OutputType([string])]
     param()
-    if (Test-Path Env:JB_VSWHERE) {
-        if ($env:JB_VSWHERE) { return $env:JB_VSWHERE }
+    if ((Test-Path Env:JRX_VSWHERE) -or (Test-Path Env:JB_VSWHERE)) { # jb-compat: set at all, either name
+        $w = $(if (Test-Path Env:JRX_VSWHERE) { $env:JRX_VSWHERE } else { $env:JB_VSWHERE }) # jb-compat
+        if ($w) { return $w }
         return
     }
     $pf86 = ${env:ProgramFiles(x86)}

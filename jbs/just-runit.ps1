@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    just-runit (jbx) for native Windows: fetch a PowerShell script, run it,
+    just-runit (jrx) for native Windows: fetch a PowerShell script, run it,
     leave nothing behind. No bash.
 
 .DESCRIPTION
@@ -8,15 +8,15 @@
     native Windows needs it for: running just-runit's own PowerShell
     scripts and any .ps1 at a URL.
 
-        jbx setup-system -DryRun
-        jbx just-runit:install-deps -File bootstrap.toml
-        jbx https://example.com/tool.ps1 -Some Args
+        jrx setup-system -DryRun
+        jrx just-runit:install-deps -File bootstrap.toml
+        jrx https://example.com/tool.ps1 -Some Args
 
     SPEC is one of
 
       NAME, just-runit:NAME   NAME.ps1 from the just-runit mirror
                                (https://just-buildit.github.io/jbs, or
-                               JB_JBS_BASE);
+                               JRX_JBS_BASE);
       http(s)://.../X.ps1      that script.
 
     Everything after SPEC goes to the script untouched. An argument that is
@@ -24,15 +24,15 @@
     with commas, so it arrives as `ssh,git` and not as `ssh git`.
 
     What it is NOT: the bash tool's other half. A bash script, a function
-    call (`jbx just-runit:datetime iso-8601-basic`) and a Python script have
+    call (`jrx just-runit:datetime iso-8601-basic`) and a Python script have
     no meaning without bash; the error says so and points at WSL.
 
     How a script runs. As a CHILD pwsh, never dot-sourced into your session:
     a script may `exit`, may use $PSScriptRoot, and cannot leave variables or
     functions behind. The cost is that it cannot change your session's PATH
-    directly, so JB_RELOAD_MARKER names a temp file; any `path DIR` line a
+    directly, so JRX_RELOAD_MARKER names a temp file; any `path DIR` line a
     script appends to it is put on this session's PATH after it exits, and
-    named on stderr. That is the protocol the bash jbx and its PowerShell
+    named on stderr. That is the protocol the bash jrx and its PowerShell
     function already share.
 
     Siblings. A script often dot-sources others (setup-system.ps1 reads
@@ -44,8 +44,8 @@
     that cannot be fetched is a warning, not an error: the script fails
     itself, with its own message, if it truly needs it.
 
-    Cache: %LOCALAPPDATA%\just-runit\jbs (JB_CACHE_DIR), a file reused for
-    24 hours (JB_CACHE_TTL seconds). -Refresh or --refresh refetches. A fetch
+    Cache: %LOCALAPPDATA%\just-runit\jbs (JRX_CACHE_DIR), a file reused for
+    24 hours (JRX_CACHE_TTL seconds). -Refresh or --refresh refetches. A fetch
     that fails with a cached copy present uses the copy and says so.
 
     Windows PowerShell 5.1 and PowerShell 7 both run this file, because
@@ -53,7 +53,7 @@
     needs pwsh 7 when it says so (#Requires), and a machine without it is
     told the one winget command that fixes that.
 
-    Never calls `exit`: it is run inside your session through the jbx
+    Never calls `exit`: it is run inside your session through the jrx
     function, where `exit` would close the window. The script's own exit
     status is left in $LASTEXITCODE, and this file `return`s.
 
@@ -70,10 +70,10 @@
 
 .NOTES
     Environment:
-      JB_JBS_BASE    where scripts come from: an http(s) URL, a file:// URL
+      JRX_JBS_BASE    where scripts come from: an http(s) URL, a file:// URL
                      or a directory (tests)
-      JB_CACHE_DIR   the cache directory
-      JB_CACHE_TTL   seconds a cached file is reused (default 86400)
+      JRX_CACHE_DIR   the cache directory
+      JRX_CACHE_TTL   seconds a cached file is reused (default 86400)
 #>
 
 # $args is read, not declared: see .PARAMETER above. A param() block would
@@ -85,12 +85,12 @@ $script:RunitVersion = '0.20.0'
 $script:DefaultBase = 'https://just-buildit.github.io/jbs'
 
 function Get-JbBase {
-    if ($env:JB_JBS_BASE) { return $env:JB_JBS_BASE.TrimEnd('/', '\') }
+    if ($(if ($env:JRX_JBS_BASE) { $env:JRX_JBS_BASE } else { $env:JB_JBS_BASE })) { return $(if ($env:JRX_JBS_BASE) { $env:JRX_JBS_BASE } else { $env:JB_JBS_BASE }).TrimEnd('/', '\') }
     $script:DefaultBase
 }
 
 function Get-JbCacheDir {
-    if ($env:JB_CACHE_DIR) { return $env:JB_CACHE_DIR }
+    if ($(if ($env:JRX_CACHE_DIR) { $env:JRX_CACHE_DIR } else { $env:JB_CACHE_DIR })) { return $(if ($env:JRX_CACHE_DIR) { $env:JRX_CACHE_DIR } else { $env:JB_CACHE_DIR }) }
     $root = $env:LOCALAPPDATA
     if (-not $root) { $root = Join-Path $HOME '.cache' }
     Join-Path (Join-Path $root 'just-runit') 'jbs'
@@ -98,7 +98,7 @@ function Get-JbCacheDir {
 
 function Get-JbCacheTtl {
     $ttl = 86400
-    if ($env:JB_CACHE_TTL -and ($env:JB_CACHE_TTL -match '^\d+$')) { $ttl = [int]$env:JB_CACHE_TTL }
+    if ($(if ($env:JRX_CACHE_TTL) { $env:JRX_CACHE_TTL } else { $env:JB_CACHE_TTL }) -and ($(if ($env:JRX_CACHE_TTL) { $env:JRX_CACHE_TTL } else { $env:JB_CACHE_TTL }) -match '^\d+$')) { $ttl = [int]$(if ($env:JRX_CACHE_TTL) { $env:JRX_CACHE_TTL } else { $env:JB_CACHE_TTL }) }
     $ttl
 }
 
@@ -310,7 +310,7 @@ function Invoke-JbRunit {
         $i++
     }
     if ($null -eq $spec) {
-        throw 'just-runit: no script named. Usage: jbx SPEC [ARGS...]   (jbx --help)'
+        throw 'just-runit: no script named. Usage: jrx SPEC [ARGS...]   (jrx --help)'
     }
 
     $r = Resolve-JbSpec -Spec $spec
@@ -337,7 +337,8 @@ function Invoke-JbRunit {
 
     $marker = Join-Path ([IO.Path]::GetTempPath()) ('jbx-reload-' + [guid]::NewGuid().ToString('N'))
     $saved = @{}
-    $set = @{ JB_CALLER = 'pwsh'; JB_CALLER_APPLIES = '1'; JB_RELOAD_MARKER = $marker }
+    # Both names, so a script from before the rename still applies it.
+    $set = @{ JRX_CALLER = 'pwsh'; JRX_CALLER_APPLIES = '1'; JRX_RELOAD_MARKER = $marker; JB_CALLER = 'pwsh'; JB_CALLER_APPLIES = '1'; JB_RELOAD_MARKER = $marker } # jb-compat
     foreach ($k in $set.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k)
         [Environment]::SetEnvironmentVariable($k, $set[$k])

@@ -13,8 +13,8 @@ IFS=$'\n\t'
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Pages CDN mirror of src/just_runit/ — used only when a sibling asset is
-# missing, i.e. when this script was fetched standalone by jbx.
-_JBS_BASE="${JB_JBS_BASE:-https://just-buildit.github.io/jbs}"
+# missing, i.e. when this script was fetched standalone by jrx.
+_JBS_BASE="${JRX_JBS_BASE:-${JB_JBS_BASE:-https://just-buildit.github.io/jbs}}"
 
 # Order matters: packages first (later steps want git, curl and ssh), shell
 # before ssh (the agent lives in the shell config), tools and pwsh before
@@ -78,7 +78,7 @@ ASSUME_YES=0
 STEPS_STR=""
 STEPS_EXPLICIT=0
 SKIP_STR=""
-PREFIX="${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit}"
+PREFIX="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit}}"
 KEY_NAME=""
 SSHD_GITHUB_USER=""
 SSHD_ALLOW=""
@@ -120,7 +120,7 @@ read -r -d '' HELP <<-'EOF' || true
 	          and Videos back from OneDrive to the local profile, and
 	          point Windows there (HKCU, no UAC). Online-only files stay
 	          on OneDrive. While OneDrive runs or a policy would redirect
-	          them again, nothing moves; PowerShell gets jbx from the
+	          them again, nothing moves; PowerShell gets jrx from the
 	          local profile instead. -x folders leaves them alone.
 	  shell  Install the opinionated bash configuration to
 	          ~/.config/just-bashit/{bashrc,profile}.sh and add one source
@@ -357,7 +357,7 @@ _priv() {
 
 # ---------------------------------------------------------------------------
 # _asset NAME — path to a readable copy of a sibling file, fetching it from
-# the Pages CDN when this script is running standalone from jbx's cache.
+# the Pages CDN when this script is running standalone from jrx's cache.
 #
 # The download lands next to this script whenever that directory is writable
 # (it is, inside the cache) so the asset's own siblings resolve too.
@@ -424,10 +424,10 @@ _asset() {
 }
 
 # The libraries this script sources, loaded through _asset: the sibling copy
-# when there is one (a checkout, or jbx's co-fetch), else fetched from the
-# mirror beside this script. A jbx install carries its own list of libraries
+# when there is one (a checkout, or jrx's co-fetch), else fetched from the
+# mirror beside this script. A jrx install carries its own list of libraries
 # to co-fetch and nothing updates it, so one older than a library -- windows.sh
-# against a 0.4.1 jbx, measured on zen-ai445 -- would otherwise die here on a
+# against a 0.4.1 jrx, measured on a Windows machine -- would otherwise die here on a
 # missing file (#75).
 for _lib in toml.sh file.sh windows.sh jbx-shell.sh pkg.sh; do
 	_lib_path="$(_asset "${_lib}")" || exit 1
@@ -538,18 +538,18 @@ _find_bootstrap_toml() {
 # install-deps call as a project's, so there is one installer and one
 # per-manager naming scheme, not a second list with its own rules. It lives
 # in this file rather than beside it because the jbs Pages mirror copies
-# only *.sh: a sibling .toml would never reach a standalone jbx run.
+# only *.sh: a sibling .toml would never reach a standalone jrx run.
 #
 # awk is in it because a minimal Debian 13 WSL image ships none
 # (2026-10-03), and the steps after this one need it: uv's installer, the
-# bashrc template, windows.sh. jbx and install-deps themselves are awk-free,
+# bashrc template, windows.sh. jrx and install-deps themselves are awk-free,
 # so this list installs on a box without one. mawk on apt (Debian's own
 # default awk), gawk elsewhere; apk's busybox and macOS already have one.
 #
 # Deliberately a toolchain and nothing more. Language runtimes and project
 # libraries (python3-dev, numpy, rust) are a project's to declare, in its
 # own bootstrap.toml, which this step still installs afterwards. gpg and age
-# are the one exception, and are here because jbx itself needs them: they are
+# are the one exception, and are here because jrx itself needs them: they are
 # the two backends of `just-runit secret` (#229). Native Windows has its own
 # baseline, in setup-system.ps1.
 #
@@ -707,17 +707,17 @@ _baseline_sections() {
 # new release's gh_<version>_checksums.txt. It goes to ~/.local/bin, which
 # needs no sudo.
 #
-# JB_GH_DIR and JB_GH_BASE let the suite point the install at a scratch
-# directory and at fixtures. JB_GH_SHA256 replaces the pinned digest for the
-# suite's fixture archive, and is honored ONLY when JB_GH_BASE points
+# JRX_GH_DIR and JRX_GH_BASE let the suite point the install at a scratch
+# directory and at fixtures. JRX_GH_SHA256 replaces the pinned digest for the
+# suite's fixture archive, and is honored ONLY when JRX_GH_BASE points
 # somewhere other than GitHub's release URL (_GH_DEFAULT_BASE), with a
 # warning each time: a download from the real release is always checked
 # against the embedded digest, whatever the environment says.
 # ---------------------------------------------------------------------------
 _GH_VER="2.106.1"
 _GH_DEFAULT_BASE="https://github.com/cli/cli/releases/download"
-_GH_BASE="${JB_GH_BASE:-${_GH_DEFAULT_BASE}}"
-_GH_DIR="${JB_GH_DIR:-${HOME}/.local/bin}"
+_GH_BASE="${JRX_GH_BASE:-${JB_GH_BASE:-${_GH_DEFAULT_BASE}}}"
+_GH_DIR="${JRX_GH_DIR:-${JB_GH_DIR:-${HOME}/.local/bin}}"
 
 # _gh_asset -- the release archive for this machine, or return 1 when there
 # is none. Linux has tar.gz builds; macOS has zip builds. Windows never gets
@@ -746,9 +746,9 @@ _gh_asset() {
 # know. Copied from the release's gh_<version>_checksums.txt when _GH_VER is
 # bumped.
 _gh_pinned_sha256() {
-	if [[ -n ${JB_GH_SHA256:-} && ${_GH_BASE} != "${_GH_DEFAULT_BASE}" ]]; then
-		_warn "using JB_GH_SHA256 instead of the pinned digest (JB_GH_BASE is ${_GH_BASE})"
-		printf '%s\n' "${JB_GH_SHA256}"
+	if [[ -n ${JRX_GH_SHA256:-${JB_GH_SHA256:-}} && ${_GH_BASE} != "${_GH_DEFAULT_BASE}" ]]; then
+		_warn "using JRX_GH_SHA256 instead of the pinned digest (JRX_GH_BASE is ${_GH_BASE})"
+		printf '%s\n' "${JRX_GH_SHA256:-${JB_GH_SHA256}}"
 		return 0
 	fi
 	case "$1" in
@@ -829,9 +829,9 @@ _gh_install_binary() {
 # put it there in deps. Otherwise install the pinned release.
 step_gh() {
 	_head "gh — GitHub CLI"
-	# JB_GH names the command to look for, so the suite can hide a real gh.
-	if _have "${JB_GH:-gh}"; then
-		_result "gh:      ok (already installed: $(command -v "${JB_GH:-gh}"))"
+	# JRX_GH names the command to look for, so the suite can hide a real gh.
+	if _have "${JRX_GH:-${JB_GH:-gh}}"; then
+		_result "gh:      ok (already installed: $(command -v "${JRX_GH:-${JB_GH:-gh}}"))"
 		return 0
 	fi
 	_pwsh_uname_init
@@ -907,7 +907,7 @@ step_deps() {
 # ssh-to-windows does): a WSL-only step tested only by hand is eventually not
 # tested.
 # ---------------------------------------------------------------------------
-_PROC_VERSION="${JB_PROC_VERSION:-/proc/version}"
+_PROC_VERSION="${JRX_PROC_VERSION:-${JB_PROC_VERSION:-/proc/version}}"
 
 # _on_wsl -- true inside a WSL distro. The certs step (Windows roots), the
 # ssh step (box key adoption) and the sshd step (path translator) ask it.
@@ -931,7 +931,7 @@ _on_macos() {
 # neither of which is on a fresh PATH; profile.sh adds whichever exists to
 # every later shell, and _brew_ensure adds it to this run.
 #
-# JB_BREW_ROOT is the suite's, as in profile.sh: it goes in front of both
+# JRX_BREW_ROOT is the suite's, as in profile.sh: it goes in front of both
 # prefixes, so a test can place a stub brew where the real one would be.
 # ---------------------------------------------------------------------------
 _BREW_INSTALL_SH="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
@@ -944,7 +944,7 @@ _brew_find() {
 		command -v brew
 		return 0
 	fi
-	for p in "${JB_BREW_ROOT:-}/opt/homebrew" "${JB_BREW_ROOT:-}/usr/local"; do
+	for p in "${JRX_BREW_ROOT:-${JB_BREW_ROOT:-}}/opt/homebrew" "${JRX_BREW_ROOT:-${JB_BREW_ROOT:-}}/usr/local"; do
 		if [[ -x "${p}/bin/brew" ]]; then
 			printf '%s\n' "${p}/bin/brew"
 			return 0
@@ -1007,7 +1007,7 @@ _brew_ensure() {
 
 # Prefixed onto every trust-store path, so the suite can install into a
 # throwaway tree instead of the runner's real /etc.
-_CERTS_ROOT="${JB_CERTS_ROOT:-}"
+_CERTS_ROOT="${JRX_CERTS_ROOT:-${JB_CERTS_ROOT:-}}"
 
 # Each distro family's anchor directory and the updater that reads it, one
 # row each. The directory is what the distro's ca-certificates package
@@ -1218,7 +1218,7 @@ step_certs() {
 # verified by asking sudo, not assumed: a sudoers without the sudoers.d
 # include would take the file and ignore it.
 # ---------------------------------------------------------------------------
-_OSUP_ROOT="${JB_OSUP_ROOT:-}"
+_OSUP_ROOT="${JRX_OSUP_ROOT:-${JB_OSUP_ROOT:-}}"
 _OSUP_BIN=/usr/local/sbin/jb-os-upgrade
 _OSUP_RULE=/etc/sudoers.d/jb-os-upgrade
 
@@ -1349,7 +1349,7 @@ _os_upgrade_nopass() {
 step_folders() {
 	_head "folders — Windows known folders back from OneDrive"
 	if _on_wsl; then
-		_info "this is Windows' own: run setup-system from PowerShell (jbx in PowerShell) for it"
+		_info "this is Windows' own: run setup-system from PowerShell (jrx in PowerShell) for it"
 		_result "folders: skipped (WSL: run it from Windows)"
 	else
 		_result "folders: skipped (not Windows)"
@@ -1378,7 +1378,7 @@ step_shell() {
 	_install_file "${src_bashrc}" "${bashrc}"
 	_install_file "${src_profile}" "${profile}"
 
-	# The `jbx` function that applies a run's changes to the calling shell;
+	# The `jrx` function that applies a run's changes to the calling shell;
 	# bashrc.sh sources it from beside itself (jbx-shell.sh says why).
 	local src_jbxsh
 	if src_jbxsh="$(_asset jbx-shell.sh)"; then
@@ -1591,7 +1591,7 @@ _installed_report() {
 	local row name seen=" "
 	# Off in the test suite: it runs every tool's --version, and a test whose
 	# stub ssh records its calls would record `-V` instead.
-	[[ ${JB_INSTALLED_REPORT:-1} == 0 ]] && return 0
+	[[ ${JRX_INSTALLED_REPORT:-${JB_INSTALLED_REPORT:-1}} == 0 ]] && return 0
 	if [[ ${DRY_RUN} -eq 1 ]]; then
 		_say "installed (as of now: this dry run changed nothing)"
 	else
@@ -1619,10 +1619,10 @@ _installed_report() {
 # the agent holds; BatchMode, so a passphrase prompt cannot hang the run. A
 # passphrase-protected key that is not in the agent cannot be tested that
 # way, and is reported as exactly that, never as "not registered".
-# JB_SSH_GITHUB_CHECK=0 turns the check off (the test suite, offline boxes).
+# JRX_SSH_GITHUB_CHECK=0 turns the check off (the test suite, offline boxes).
 _ssh_github_check() {
 	local key="$1" out user
-	[[ ${JB_SSH_GITHUB_CHECK:-1} == 0 ]] && return 0
+	[[ ${JRX_SSH_GITHUB_CHECK:-${JB_SSH_GITHUB_CHECK:-1}} == 0 ]] && return 0
 	if [[ ${DRY_RUN} -eq 1 ]]; then
 		_info "would test ${key} against git@github.com"
 		return 0
@@ -2000,7 +2000,7 @@ step_sshd() {
 # --sshd-allow has no macOS meaning: its firewall filters by application,
 # not by address, so it is reported and otherwise ignored.
 #
-# JB_SSHD_CONFIG_D, JB_SSHD_BIN and JB_GITHUB_KEYS_BASE are the suite's: a
+# JRX_SSHD_CONFIG_D, JRX_SSHD_BIN and JRX_GITHUB_KEYS_BASE are the suite's: a
 # test writes the drop-in into a scratch directory, checks it with a stub
 # sshd and serves the keys itself.
 # ---------------------------------------------------------------------------
@@ -2035,7 +2035,7 @@ _sshd_macos_keys() {
 	_curl_retry_opts_init
 	keys="$(curl -fsSL "${_CURL_RETRY_OPTS[@]}" \
 		"${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
-		"${JB_GITHUB_KEYS_BASE:-https://github.com}/${user}.keys")" || return 1
+		"${JRX_GITHUB_KEYS_BASE:-${JB_GITHUB_KEYS_BASE:-https://github.com}}/${user}.keys")" || return 1
 	mkdir -p "${ak%/*}"
 	chmod 700 "${ak%/*}"
 	touch "${ak}"
@@ -2060,7 +2060,7 @@ _sshd_macos_keys() {
 
 _sshd_macos() {
 	local ak="${HOME}/.ssh/authorized_keys"
-	local dir="${JB_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}"
+	local dir="${JRX_SSHD_CONFIG_D:-${JB_SSHD_CONFIG_D:-/etc/ssh/sshd_config.d}}"
 	local dropin="${dir}/${_SSHD_MAC_DROPIN_NAME}"
 	local user="" n notes=()
 
@@ -2125,7 +2125,7 @@ _sshd_macos() {
 			return 0
 		fi
 		rm -f "${tmp}"
-		if ! _priv "${JB_SSHD_BIN:-/usr/sbin/sshd}" -t; then
+		if ! _priv "${JRX_SSHD_BIN:-${JB_SSHD_BIN:-/usr/sbin/sshd}}" -t; then
 			_priv rm -f "${dropin}"
 			_warn "sshd rejected ${dropin}; removed it"
 			_result "sshd:    failed (sshd -t rejected the drop-in)"
@@ -2442,7 +2442,7 @@ _git_identity() {
 }
 
 # Directories a step put on THIS run's PATH that the calling shell lacks:
-# the end of the run asks for a reload over them, and the jbx shell function
+# the end of the run asks for a reload over them, and the jrx shell function
 # puts each on the caller's PATH (its marker's `path` line).
 _PATH_ADDED=()
 
@@ -2462,7 +2462,7 @@ _path_add() {
 
 # tools — uv, then this repo's pre-commit hooks if that applies here.
 #
-# uv comes from pkg.sh's install-uv, which get-jb.sh and jbx share: winget
+# uv comes from pkg.sh's install-uv, which get-jb.sh and jrx share: winget
 # on Windows, so ARM64 gets the native build from an emulated x64 shell
 # (#171), astral's install.sh elsewhere. The directory it prints goes first
 # on this run's PATH, so the hooks below and the installed report find uv.
@@ -2516,13 +2516,13 @@ step_tools() {
 # released this morning. Bump it here.
 # ---------------------------------------------------------------------------
 _PS_VER="7.6.6"
-# JB_PWSH_DIR and JB_PWSH_LINK_OSX are the suite's, so a test can install
+# JRX_PWSH_DIR and JRX_PWSH_LINK_OSX are the suite's, so a test can install
 # into a scratch directory.
-_PWSH_DIR="${JB_PWSH_DIR:-/opt/microsoft/powershell/7}"
+_PWSH_DIR="${JRX_PWSH_DIR:-${JB_PWSH_DIR:-/opt/microsoft/powershell/7}}"
 _PWSH_LINK="/usr/bin/pwsh"
 # macOS keeps /usr/bin read-only (System Integrity Protection), so the link
 # goes in /usr/local/bin -- which a non-login shell's PATH lacks there.
-_PWSH_LINK_OSX="${JB_PWSH_LINK_OSX:-/usr/local/bin/pwsh}"
+_PWSH_LINK_OSX="${JRX_PWSH_LINK_OSX:-${JB_PWSH_LINK_OSX:-/usr/local/bin/pwsh}}"
 
 # The interpreter this step looks for and then drives. Named through a
 # variable so a test can point it at an interpreter that is not there, or at
@@ -2531,7 +2531,7 @@ _PWSH_LINK_OSX="${JB_PWSH_LINK_OSX:-/usr/local/bin/pwsh}"
 # other. Every runner that already ships pwsh — GitHub's macOS and Windows
 # images do — would otherwise take the "already installed" path and test
 # nothing.
-_PWSH_BIN="${JB_PWSH:-pwsh}"
+_PWSH_BIN="${JRX_PWSH:-${JB_PWSH:-pwsh}}"
 
 # Why the step could not install anything here, phrased for the summary. An
 # install helper returns 2 and sets this when the machine cannot have pwsh
@@ -2550,8 +2550,8 @@ _PWSH_SKIP=""
 _UNAME_S=""
 _UNAME_M=""
 _pwsh_uname_init() {
-	_UNAME_S="${JB_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}"
-	_UNAME_M="${JB_UNAME_M:-$(uname -m 2>/dev/null || echo unknown)}"
+	_UNAME_S="${JRX_UNAME_S:-${JB_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}}"
+	_UNAME_M="${JRX_UNAME_M:-${JB_UNAME_M:-$(uname -m 2>/dev/null || echo unknown)}}"
 }
 
 # ---------------------------------------------------------------------------
@@ -3152,15 +3152,15 @@ for _d in "${_PATH_ADDED[@]+"${_PATH_ADDED[@]}"}"; do
 done
 
 if [[ ${#_RELOAD[@]} -gt 0 ]]; then
-	# Run through the `jbx` shell function (jbx-shell.sh), which exported
-	# JB_CALLER_APPLIES: tell it what to apply, in its marker, and it sources
+	# Run through the `jrx` shell function (jbx-shell.sh), which exported
+	# JRX_CALLER_APPLIES: tell it what to apply, in its marker, and it sources
 	# that into the very shell that ran us. Only just-runit's own files,
 	# which are written to be sourced again. Anything else -- a direct run, a
 	# script, a dry run -- gets the hint.
-	if [[ ${JB_CALLER_APPLIES:-0} == 1 && ${DRY_RUN} -eq 0 ]]; then
+	if [[ ${JRX_CALLER_APPLIES:-${JB_CALLER_APPLIES:-0}} == 1 && ${DRY_RUN} -eq 0 ]]; then
 		# The function's own path when it gave one; appended, as every
 		# writer of the marker does (jbx-shell.sh).
-		_mark="${JB_RELOAD_MARKER:-$(jb_reload_marker)}"
+		_mark="${JRX_RELOAD_MARKER:-${JB_RELOAD_MARKER:-$(jb_reload_marker)}}"
 		mkdir -p "${_mark%/*}"
 		{
 			[[ -r "${PREFIX}/profile.sh" ]] && printf 'profile %s\n' "${PREFIX}/profile.sh"
@@ -3170,7 +3170,7 @@ if [[ ${#_RELOAD[@]} -gt 0 ]]; then
 				printf 'path %s\n' "${_d}"
 			done
 		} >>"${_mark}"
-		_say "jbx applies this to your shell when setup-system exits:"
+		_say "jrx applies this to your shell when setup-system exits:"
 	else
 		_say "open a new shell, or run: exec bash -l"
 	fi

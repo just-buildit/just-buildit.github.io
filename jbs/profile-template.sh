@@ -31,15 +31,15 @@
 # desktop session managers. No arrays, no [[ ]], no local-only builtins.     #
 #                                                                            #
 # Opt-outs — set these before the source line in ~/.profile:                 #
-#   JB_SSH_AGENT=0    do not start or adopt an ssh-agent                     #
-#   JB_PATH=0         do not touch PATH                                      #
+#   JRX_SSH_AGENT=0    do not start or adopt an ssh-agent                     #
+#   JRX_PATH=0         do not touch PATH                                      #
 # ############################################################################
 
 # Sourced once per shell. bashrc.sh checks this marker before re-sourcing.
-if [ -n "${JB_PROFILE:-}" ]; then
+if [ -n "${JRX_PROFILE:-${JB_PROFILE:-}}" ]; then
 	return 0
 fi
-JB_PROFILE=1
+JRX_PROFILE=1 JB_PROFILE=1 # jb-compat: either name marks this shell
 
 # ---------------------------------------------------------------------------
 # _jb_path_prepend DIR — put DIR first on PATH, once, if it exists.
@@ -104,10 +104,10 @@ export XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
 # exported as brew's own `shellenv` does, for the tools and formulae that
 # read it. The prefixes are written out rather than held in a variable: zsh
 # sources this file from ~/.zprofile, and does not word-split one.
-# JB_BREW_ROOT is the test suite's, as in setup-system.
+# JRX_BREW_ROOT is the test suite's, as in setup-system.
 # ---------------------------------------------------------------------------
-if [ "${JB_PATH:-1}" = 1 ]; then
-	for _jb_hb in "${JB_BREW_ROOT:-}/opt/homebrew" "${JB_BREW_ROOT:-}/usr/local"; do
+if [ "${JRX_PATH:-${JB_PATH:-1}}" = 1 ]; then
+	for _jb_hb in "${JRX_BREW_ROOT:-${JB_BREW_ROOT:-}}/opt/homebrew" "${JRX_BREW_ROOT:-${JB_BREW_ROOT:-}}/usr/local"; do
 		if [ -x "${_jb_hb}/bin/brew" ]; then
 			HOMEBREW_PREFIX="${_jb_hb}"
 			export HOMEBREW_PREFIX
@@ -161,13 +161,13 @@ export VISUAL
 # its own bundle, such as uv, reads the system one only when SSL_CERT_FILE
 # names it, so it is set here when unset. Off WSL nothing is
 # changed: there the distro's defaults are already what the machine trusts.
-# JB_PROC_VERSION and JB_CERTS_ROOT are the test suite's, as in setup-system.
+# JRX_PROC_VERSION and JRX_CERTS_ROOT are the test suite's, as in setup-system.
 # ---------------------------------------------------------------------------
 if [ -z "${SSL_CERT_FILE:-}" ] &&
-	grep -qi microsoft "${JB_PROC_VERSION:-/proc/version}" 2>/dev/null; then
+	grep -qi microsoft "${JRX_PROC_VERSION:-${JB_PROC_VERSION:-/proc/version}}" 2>/dev/null; then
 	for _jb_bundle in \
-		"${JB_CERTS_ROOT:-}/etc/ssl/certs/ca-certificates.crt" \
-		"${JB_CERTS_ROOT:-}/etc/pki/tls/certs/ca-bundle.crt"; do
+		"${JRX_CERTS_ROOT:-${JB_CERTS_ROOT:-}}/etc/ssl/certs/ca-certificates.crt" \
+		"${JRX_CERTS_ROOT:-${JB_CERTS_ROOT:-}}/etc/pki/tls/certs/ca-bundle.crt"; do
 		if [ -r "${_jb_bundle}" ]; then
 			SSL_CERT_FILE="${_jb_bundle}"
 			export SSL_CERT_FILE
@@ -217,7 +217,7 @@ _jb_agent_live() {
 # login reuses it instead of leaking a new agent process per shell.
 # ---------------------------------------------------------------------------
 _jb_ssh_agent() {
-	[ "${JB_SSH_AGENT:-1}" = 1 ] || return 0
+	[ "${JRX_SSH_AGENT:-${JB_SSH_AGENT:-1}}" = 1 ] || return 0
 	command -v ssh-agent >/dev/null 2>&1 || return 0
 	command -v ssh-add >/dev/null 2>&1 || return 0
 

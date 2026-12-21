@@ -13,8 +13,8 @@
     good and write REG_SZ, so the value is read and written through the
     registry key.
 
-    Run through jbx, the calling session gets the directory at once too:
-    just-runit sets JB_RELOAD_MARKER and this appends a `path DIR` line.
+    Run through jrx, the calling session gets the directory at once too:
+    just-runit sets JRX_RELOAD_MARKER and this appends a `path DIR` line.
     New windows see it after Explorer is told the environment changed.
 
     There are no rc files to edit here: bash and zsh are the Linux/WSL
@@ -36,18 +36,18 @@
 
 .NOTES
     Environment:
-      JB_WIN_ENV_KEY  the registry key holding the user Path (default
+      JRX_WIN_ENV_KEY  the registry key holding the user Path (default
                       HKCU:\Environment; tests point it at a scratch key,
                       which also skips the broadcast).
 
 .EXAMPLE
-    jbx update-path
+    jrx update-path
 
 .EXAMPLE
-    jbx update-path -DryRun
+    jrx update-path -DryRun
 
 .EXAMPLE
-    jbx update-path -Dir C:/Tools/make/bin -Front
+    jrx update-path -Dir C:/Tools/make/bin -Front
 #>
 [CmdletBinding()]
 param(
@@ -115,7 +115,7 @@ function Send-JbEnvironmentChange {
 # Dot-sourced by a test: define the functions, run nothing.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
-$key = if ($env:JB_WIN_ENV_KEY) { $env:JB_WIN_ENV_KEY } else { 'HKCU:\Environment' }
+$key = if ($(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY })) { $(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY }) } else { 'HKCU:\Environment' }
 $result = Write-JbUserPath -Want $Dir -KeyPath $key -Preview:$DryRun -AtFront:$Front
 switch ($result) {
     'present' {
@@ -128,16 +128,16 @@ switch ($result) {
     }
     'would move' { Write-JbSay "Windows user Path: would move $Dir first (dry run)" }
     { $_ -in 'added', 'moved' } {
-        if (-not $env:JB_WIN_ENV_KEY) { Send-JbEnvironmentChange }
+        if (-not $(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY })) { Send-JbEnvironmentChange }
         $verb = @{ added = $(if ($Front) { 'put first' } else { 'appended' }); moved = 'moved first' }[$_]
         Write-JbSay "Windows user Path: $verb $Dir (new windows see it)"
     }
 }
 
-if (-not $DryRun -and $env:JB_RELOAD_MARKER) {
-    Add-Content -LiteralPath $env:JB_RELOAD_MARKER -Value "path $Dir"
-    Write-JbSay "this session: jbx puts $Dir on PATH when this exits"
+if (-not $DryRun -and $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER })) {
+    Add-Content -LiteralPath $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER }) -Value "path $Dir"
+    Write-JbSay "this session: jrx puts $Dir on PATH when this exits"
 } elseif (-not $DryRun -and (($env:PATH -split ';') -notcontains $Dir)) {
-    Write-JbSay 'this session: open a new window to see it (not run through jbx)'
+    Write-JbSay 'this session: open a new window to see it (not run through jrx)'
 }
 exit 0

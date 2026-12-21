@@ -34,7 +34,7 @@
     key is the segments joined with U+001F, which no TOML key contains.
 
 .NOTES
-    Windows PowerShell 5.1 is out: this file is read only after jbx has
+    Windows PowerShell 5.1 is out: this file is read only after jrx has
     installed pwsh 7, never during the 5.1 bootstrap.
 #>
 

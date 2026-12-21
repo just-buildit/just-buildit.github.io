@@ -4,7 +4,7 @@
 # PACKAGE: just-runit                                                       #
 # ############################################################################
 # Put ~/.local/bin on PATH for good, in every shell this user has. That is   #
-# where get-jb.sh installs jbx and where tools such as just-makeit's `jm`,   #
+# where get-jb.sh installs jrx and where tools such as just-makeit's `jm`,   #
 # uv and pipx link their commands; it is on PATH by default almost nowhere.  #
 #                                                                            #
 #   bash      ~/.bashrc                                                      #
@@ -19,24 +19,24 @@
 # put it on PATH): a user's own line is never rewritten. Otherwise a marked  #
 # block is appended, and a later run finds it and changes nothing.           #
 #                                                                            #
-# Run through the jbx function (jbx-shell.sh), the calling shell gets the    #
-# directory too, at once: the function exports JB_RELOAD_MARKER, and this    #
+# Run through the jrx function (jbx-shell.sh), the calling shell gets the    #
+# directory too, at once: the function exports JRX_RELOAD_MARKER, and this    #
 # appends `path DIR` there.                                                  #
 #                                                                            #
 # Prints one line per place: what it wrote there, or why it wrote nothing.   #
 #                                                                            #
 # Environment:                                                               #
-#   JB_UPDATE_PATH_DIR  the directory (default ~/.local/bin; tests)          #
-#   JB_UNAME_S          what `uname -s` says (tests)                         #
+#   JRX_UPDATE_PATH_DIR  the directory (default ~/.local/bin; tests)          #
+#   JRX_UNAME_S          what `uname -s` says (tests)                         #
 #                                                                            #
 # Example:                                                                   #
-#   jbx update-path                                                          #
+#   jrx update-path                                                          #
 # ############################################################################
 # shellcheck disable=SC2016  # rc-file and PowerShell text: their $, not ours
 set -euo pipefail
 IFS=$'\n\t'
 
-_UP_DIR="${JB_UPDATE_PATH_DIR:-${HOME}/.local/bin}"
+_UP_DIR="${JRX_UPDATE_PATH_DIR:-${JB_UPDATE_PATH_DIR:-${HOME}/.local/bin}}"
 _UP_BEGIN='# >>> just-bashit update-path >>>'
 _UP_END='# <<< just-bashit update-path <<<'
 
@@ -103,23 +103,24 @@ _up_rc() {
 }
 
 # _up_this_shell -- the directory on the calling shell's PATH now, through
-# the jbx function's reload marker, when there is one to write.
+# the jrx function's reload marker, when there is one to write.
 _up_this_shell() {
-	if [[ -n ${JB_RELOAD_MARKER:-} ]]; then
-		mkdir -p "${JB_RELOAD_MARKER%/*}"
-		printf 'path %s\n' "${_UP_DIR}" >>"${JB_RELOAD_MARKER}"
-		_up_say "this shell: jbx puts $(_up_tilde "${_UP_DIR}") on PATH when this exits"
+	local marker="${JRX_RELOAD_MARKER:-${JB_RELOAD_MARKER:-}}"
+	if [[ -n ${marker} ]]; then
+		mkdir -p "${marker%/*}"
+		printf 'path %s\n' "${_UP_DIR}" >>"${marker}"
+		_up_say "this shell: jrx puts $(_up_tilde "${_UP_DIR}") on PATH when this exits"
 	else
 		case ":${PATH}:" in
 		*":${_UP_DIR}:"*) ;;
-		*) _up_say "this shell: open a new one to see it (not run through the jbx function)" ;;
+		*) _up_say "this shell: open a new one to see it (not run through the jrx function)" ;;
 		esac
 	fi
 }
 
 _up_main() {
 	local rc=0 os
-	os="${JB_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}"
+	os="${JRX_UNAME_S:-${JB_UNAME_S:-$(uname -s 2>/dev/null || echo unknown)}}"
 	_up_rc "${HOME}/.bashrc"
 	if [[ ${os} == Darwin || -f "${HOME}/.zshrc" ]] || command -v zsh >/dev/null 2>&1; then
 		_up_rc "${HOME}/.zshrc"

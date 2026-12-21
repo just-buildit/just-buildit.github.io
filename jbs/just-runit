@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ############################################################################
-# EXECUTABLE: just-runit (alias: jbx)                                        #
+# EXECUTABLE: just-runit (alias: jrx)                                        #
 # PACKAGE: just-runit                                                       #
 # ############################################################################
 # Ephemeral bash tool runner. Fetch a script from a URL or namespace, call   #
@@ -78,12 +78,12 @@ while IFS= read -r _row; do _NS_ROWS+=("${_row}"); done < <(_ns_parse)
 _ns_user_rows() {
 	[[ ${#_NS_ROWS[@]} -eq 0 ]] || printf '%s\n' "${_NS_ROWS[@]}"
 }
-# The PowerShell hand-off (see "PowerShell scripts" below). get-jb.ps1's jbx
-# function sets JB_PS1_OUT to a file of its own; a run that resolves to a
+# The PowerShell hand-off (see "PowerShell scripts" below). get-jb.ps1's jrx
+# function sets JRX_PS1_OUT to a file of its own; a run that resolves to a
 # PowerShell script writes it there instead of running it. Taken out of the
-# environment at once, so nothing jbx runs -- a nested jbx included -- sees it.
-_PS1_OUT="${JB_PS1_OUT:-}"
-unset JB_PS1_OUT
+# environment at once, so nothing jrx runs -- a nested jrx included -- sees it.
+_PS1_OUT="${JRX_PS1_OUT:-${JB_PS1_OUT:-}}"
+unset JRX_PS1_OUT JB_PS1_OUT # jb-compat: both names, so no child sees it
 
 # All src/ libs; fetched together so relative inter-source calls resolve.
 _JBS_LIBS=(
@@ -95,7 +95,7 @@ _JBS_LIBS=(
 # ---- bootstrap.toml ------------------------------------------------------------
 
 # _tool_sources FILE -- every `source = "..."` value inside a [tools.*]
-# section, one per line. Pure bash for the reason _lookup_alias is: jbx must
+# section, one per line. Pure bash for the reason _lookup_alias is: jrx must
 # run on a machine with no awk, since installing one is setup-system's job.
 _tool_sources() {
 	local line in_t=0
@@ -271,7 +271,7 @@ _secret_private() {
 
 # _secret_abs PATH -- PATH is absolute (after the config's ~/ expansion):
 # /... . A relative one would be read from
-# whatever directory jbx runs in, so it is never taken as a file.
+# whatever directory jrx runs in, so it is never taken as a file.
 _secret_abs() { [[ $1 == /* ]]; }
 
 # _secret_need BACKEND -- the backend's tool is installed, or one error line
@@ -285,7 +285,7 @@ _secret_need() {
 	command -v "$1" >/dev/null 2>&1 && return 0
 	local pkg="$1"
 	[[ $1 == gpg ]] && pkg="gnupg"
-	_secret_err "$1 is not installed: install ${pkg} (jbx setup-system -s deps)"
+	_secret_err "$1 is not installed: install ${pkg} (jrx setup-system -s deps)"
 }
 
 _secret_gpg_has_key() {
@@ -332,7 +332,7 @@ _secret_enc_age() {
 		# An absolute path is a recipients file (an ssh .pub among them),
 		# -R. Anything else is the recipient itself, -r, and is never
 		# looked up as a file: a file named like a recipient, planted in
-		# the directory jbx runs from, would otherwise choose the key. A
+		# the directory jrx runs from, would otherwise choose the key. A
 		# single word that is not an age1 recipient is a relative path,
 		# refused for the same reason.
 		if _secret_abs "${r}"; then
@@ -374,9 +374,9 @@ _secret_dec_age() {
 _secret_creds_ok() {
 	local v
 	command -v systemd-creds >/dev/null 2>&1 || return 1
-	# JB_SYSTEMD_RUN_DIR: a test steering; /run/systemd/system exists only
+	# JRX_SYSTEMD_RUN_DIR: a test steering; /run/systemd/system exists only
 	# while systemd is the init (not in a container, not in WSL without it).
-	[[ -d ${JB_SYSTEMD_RUN_DIR:-/run/systemd/system} ]] || return 1
+	[[ -d ${JRX_SYSTEMD_RUN_DIR:-${JB_SYSTEMD_RUN_DIR:-/run/systemd/system}} ]] || return 1
 	v="$(systemd-creds --version 2>/dev/null | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')"
 	[[ -n ${v} && ${v} -ge 256 ]]
 }
@@ -793,7 +793,7 @@ _secret_main() {
 # of a three-way collision on one token: `just-buildit` is the GitHub org, the
 # PEP 517 build backend, AND — via a symlink get-jb.sh created — this runner.
 # `jb`/`just-buildit` now mean the backend only, since it is the one that
-# actually builds; this runner answers to `just-runit` and `jbx`.
+# actually builds; this runner answers to `just-runit` and `jrx`.
 #
 # The subcommands had to move somewhere, since they were only ever reachable
 # under those two names. They now live under the FULL name, and `just-runit`
@@ -801,8 +801,8 @@ _secret_main() {
 # subcommand — so `just-runit <url>` keeps working, which is how the fetch
 # tests and every existing caller invoke it.
 #
-# `jbx` deliberately does NOT take subcommands. That is the escape hatch: a
-# script genuinely named `install` or `cache` is reachable as `jbx install`,
+# `jrx` deliberately does NOT take subcommands. That is the escape hatch: a
+# script genuinely named `install` or `cache` is reachable as `jrx install`,
 # unambiguously, and no SPEC is shadowed by a keyword.
 
 if [[ ${_ME} == "just-runit" ]]; then
@@ -952,7 +952,7 @@ if [[ ${_ME} == "just-runit" ]]; then
 			Usage: ${_ME} <command> [OPTIONS] [ARGS...]
 
 			Commands:
-			  run      Ephemeral script runner (alias: jbx)
+			  run      Ephemeral script runner (alias: jrx)
 			  install  Pre-fetch all tools declared in bootstrap.toml
 			  cache    Manage the local script cache
 			  secret   Store, get and use secrets encrypted with gpg or age
@@ -1005,8 +1005,8 @@ _ns_help="${_ns_help%$'\n'}"
 
 # The help is an index, not the manual: what to type, one line per option,
 # and a link for the rest (forge syntax, resolution order, --no-verify's
-# caveats live in the docs). Under `just-runit run` the jbx spelling is shown
-# too; under `jbx` it would be the same line twice.
+# caveats live in the docs). Under `just-runit run` the jrx spelling is shown
+# too; under `jrx` it would be the same line twice.
 _usage_alt=""
 [[ ${_ME} == jrx || ${_ME} == jbx ]] || _usage_alt=$'\n   or: jrx [OPTIONS] SPEC [FUNCTION [ARGS...]]'
 
@@ -1039,7 +1039,7 @@ read -r -d '' HELP <<-EOF || true
 	  -n           fetch fresh and keep nothing
 	  -t TTL       cache lifetime in seconds (default ${_DEFAULT_TTL}; 0 = forever)
 	  -c           clean environment; -p VARS passes the named vars through
-	  --no-verify  skip TLS checks on jbx's own downloads; pair it with -k
+	  --no-verify  skip TLS checks on jrx's own downloads; pair it with -k
 	  -v           verbose
 	  -h, --help   this help
 
@@ -1061,7 +1061,7 @@ EOF
 
 # --no-verify is the one long option, and getopts reads none, so it is taken
 # out here first. Only the options before SPEC are scanned: an argument after
-# SPEC belongs to the script, so `jbx tool.sh fn --no-verify` passes the flag
+# SPEC belongs to the script, so `jrx tool.sh fn --no-verify` passes the flag
 # to fn. The scan has to know which options take a value (p, t, k), so a value
 # such as `-k --no-verify` is not mistaken for the flag, nor for SPEC, and the
 # same for a cluster ending in one (`-nk HASH`).
@@ -1165,7 +1165,7 @@ _err() {
 
 # Parse aliases.toml from NS_BASE/aliases.toml and look up a name, in the
 # [aliases] table or the one TABLE names ([aliases.ps1], the PowerShell
-# scripts; a jbx that predates it skips that table as any other).
+# scripts; a jrx that predates it skips that table as any other).
 # Prints the resolved URL, or nothing when the file was read and does not list
 # the name -- the one case in which the caller may fall through to the direct
 # probe.
@@ -1174,11 +1174,11 @@ _err() {
 # built-in namespace serves an aliases.toml, so a failed fetch -- after
 # _curl_get's bounded retries -- or an HTTP error is refused, naming the URL
 # and curl's message. Read as "not listed" instead, a blip fetching it sent
-# `jbx install-deps` to the org root's mirror copy of install-deps.sh, which
+# `jrx install-deps` to the org root's mirror copy of install-deps.sh, which
 # cannot run without the libraries beside it ("toml.sh: No such file").
 # What was fetched must also read as an aliases file -- it has an [aliases]
 # table -- so a 200 that is not one (a captive portal, a cache written by a
-# jbx without --fail) is refused too.
+# jrx without --fail) is refused too.
 #
 # A cached copy past its TTL is the one fallback: if the refetch fails, the
 # last good copy answers, with a warning naming the URL. It was fetched and
@@ -1226,7 +1226,7 @@ _lookup_alias() {
 	fi
 
 	# Parse: find key under [aliases] section. Pure bash, not awk: this is
-	# the first thing `jbx setup-system` does on a new machine, and a minimal
+	# the first thing `jrx setup-system` does on a new machine, and a minimal
 	# Debian 13 WSL image ships no awk at all -- setup-system, which installs
 	# one, could not even be resolved (2026-10-03).
 	local line in_sec=0 key val
@@ -1361,7 +1361,7 @@ _resolve_ns() {
 		return
 	fi
 
-	[[ ${name} == help ]] && _err "no script named 'help' in namespace '${ns}'; for jbx's own help: ${_ME} -h"
+	[[ ${name} == help ]] && _err "no script named 'help' in namespace '${ns}'; for jrx's own help: ${_ME} -h"
 	_err "cannot resolve '${name}' in namespace '${ns}' (checked ${base}/aliases.toml and ${url_sh})"
 }
 
@@ -1370,7 +1370,7 @@ _resolve_ns() {
 read -r -d '' _NS_HELP <<-EOF || true
 	Usage: ${_ME} COMMAND [ARGS]
 
-	  Your own namespaces, so \`jbx NAME:SCRIPT\` works like the built-ins.
+	  Your own namespaces, so \`jrx NAME:SCRIPT\` works like the built-ins.
 	  Kept in ${_NS_FILE}.
 
 	Commands:
@@ -1402,7 +1402,7 @@ _ns_base_of() {
 		;;
 	[a-z]*+*://* | *://*/*//*)
 		# A raw-file layout is OWNER/REPO/REF/PATH, so the repository root
-		# is only nameable where jbx owns the shorthand: gh:USER/REPO.
+		# is only nameable where jrx owns the shorthand: gh:USER/REPO.
 		[[ ${spec%@*} != *// ]] ||
 			_err "a repository base needs a DIR after '//' (${spec}); for a GitHub repository's root use gh:USER/REPO[@REF]"
 		url=$(_resolve_repo "${spec}") || exit 1
@@ -1435,7 +1435,7 @@ _ns_add() {
 	base=$(_ns_base_of "${2}") || exit 1
 	mkdir -p "${_NS_FILE%/*}"
 	[[ -s ${_NS_FILE} ]] ||
-		printf '# jbx namespaces, "NAME BASE-URL" per line: just-runit ns\n' >"${_NS_FILE}"
+		printf '# jrx namespaces, "NAME BASE-URL" per line: just-runit ns\n' >"${_NS_FILE}"
 	printf '%s %s\n' "${name}" "${base}" >>"${_NS_FILE}"
 	printf '%s -> %s/\n' "${name}" "${base}"
 }
@@ -1499,7 +1499,7 @@ _ns_main() {
 
 # A script run in bash cannot change the PowerShell session that called it,
 # so an installer that must put a tool on that session's PATH cannot work
-# through bash. Called from get-jb.ps1's jbx function (_PS1_OUT set), a run
+# through bash. Called from get-jb.ps1's jrx function (_PS1_OUT set), a run
 # therefore prefers a PowerShell script, and hands it back rather than running
 # it: the function runs it in the session. Everything up to the run is the
 # ordinary path -- the cache, its TTL, -r, -n, -t and -k apply unchanged.
@@ -1512,7 +1512,7 @@ _ns_main() {
 #   any URL form     taken as PowerShell when the URL it resolves to ends
 #                    in .ps1.
 # A separate [aliases.ps1] table, not a .ps1 URL in [aliases], because one
-# name has to serve both shells: jbx just-makeit:install is install.sh from
+# name has to serve both shells: jrx just-makeit:install is install.sh from
 # bash and install.ps1 from PowerShell. -l, -f and -c keep the bash
 # resolution: they list, fetch, or run in a fresh process, and a script that
 # changes the session can do none of that.
@@ -1548,7 +1548,7 @@ _resolve_ps1() {
 	fi
 }
 
-# _ps1_handoff URL SCRIPT -- write what the jbx function needs to _PS1_OUT:
+# _ps1_handoff URL SCRIPT -- write what the jrx function needs to _PS1_OUT:
 # how many arguments follow SPEC (the script's own, which the function still
 # holds as typed), the URL, then the script. The function reads it once bash
 # has exited and runs the script in its session.
@@ -1574,7 +1574,7 @@ _ps1_handoff() {
 # REF is a branch, tag or commit SHA, HEAD (the default branch) when omitted.
 #
 # FORGE names the raw-file layout. The four public hosts are known; any other
-# host must say which forge serves it, because jbx does not guess a layout.
+# host must say which forge serves it, because jrx does not guess a layout.
 # Each layout was measured against live repositories (just-bashit#136):
 #   github     raw.githubusercontent.com/O/R/REF/PATH, or HOST/O/R/raw/REF/PATH
 #   gitlab     HOST/GROUP/.../PROJECT/-/raw/REF/PATH (nested groups)
@@ -1601,10 +1601,10 @@ _resolve_repo() {
 	rest="${spec#https://}"
 	authority="${rest%%/*}"
 	rest="${rest#*/}"
-	# Credentials would be written to logs and cache metadata, and jbx sends
+	# Credentials would be written to logs and cache metadata, and jrx sends
 	# none anyway: refuse them, naming the host but never the secret.
 	[[ ${authority} == *@* ]] &&
-		_err "credentials in a repository URL are refused (${authority##*@}): jbx fetches public repositories only"
+		_err "credentials in a repository URL are refused (${authority##*@}): jrx fetches public repositories only"
 	host="${authority%%:*}"
 	[[ -n ${host} ]] || _err "no host in repository URL: ${spec}"
 
@@ -1623,7 +1623,7 @@ _resolve_repo() {
 		gitlab.com) forge=gitlab ;;
 		codeberg.org) forge=gitea ;;
 		bitbucket.org) forge=bitbucket ;;
-		*) _err "jbx does not know which forge serves ${authority}; name it, e.g. gitea+https://${authority}/... (github, gitlab, gitea, bitbucket)" ;;
+		*) _err "jrx does not know which forge serves ${authority}; name it, e.g. gitea+https://${authority}/... (github, gitlab, gitea, bitbucket)" ;;
 		esac
 	fi
 
@@ -1773,7 +1773,7 @@ _curl_retry_opts_init() {
 # _curl_tls_init -- the TLS options every curl fetch passes, in _CURL_TLS:
 # --ssl-revoke-best-effort on a Schannel curl (Git for Windows), so an
 # unreachable OCSP/CRL endpoint is not a failed install. A COPY of pkg.sh's,
-# which is canonical and says why; jbx sources no library of its own.
+# which is canonical and says why; jrx sources no library of its own.
 # test/curl-tls.bats holds this body byte-identical to it.
 _curl_tls_init() {
 	local v=''
@@ -1805,7 +1805,7 @@ _fetch_to() {
 	_log "fetching ${url}"
 	# Fail closed. Without --fail, curl writes an HTTP error body — a 404 page,
 	# or a rate-limit response from raw.githubusercontent on the shared CI
-	# runner IPs — into ${dest} and exits 0; jbx then executes the error page
+	# runner IPs — into ${dest} and exits 0; jrx then executes the error page
 	# as the script ("line 1: 400: command not found"). --fail emits no body
 	# and returns non-zero on >=400, and the retries ride out transient
 	# throttling so a blip retries instead of reddening the build.
@@ -1897,7 +1897,7 @@ _acquire() {
 	# first line, `source "${_SCRIPT_DIR}/toml.sh"` (just-bashit#164). So a
 	# script there that sources one of _JBS_LIBS from its own directory is
 	# run as what it is, through the co-fetch, from _JBS_BASE. Scoped to the
-	# org's own pages: a script elsewhere is its author's, and jbx does not
+	# org's own pages: a script elsewhere is its author's, and jrx does not
 	# second-guess its layout.
 	local rest="${url#"${_JB_DEFAULT_BASE}"/}"
 	if [[ ${url} == "${_JB_DEFAULT_BASE}/"*.sh && ${rest} != */* ]] &&
@@ -2778,7 +2778,7 @@ PYEOF
 # A sourced file is found by reading its argument, never by evaluating
 # it: a literal path is taken as it is, and a path built from an
 # expansion -- `source "${_SCRIPT_DIR}/toml.sh"`, every just-runit
-# library's idiom -- by its last component, beside FILE. That is where jbx
+# library's idiom -- by its last component, beside FILE. That is where jrx
 # co-fetches a just-runit script's libraries, and where the idiom points.
 # One it cannot find is named on stderr and skipped: listing it would mean
 # running the expansion that names it.
@@ -2829,16 +2829,19 @@ _run_python() {
 		local nested=() uv_dir=""
 		[[ ${OPT_NO_CACHE} -eq 1 ]] && nested=(-n)
 		[[ ${OPT_NO_VERIFY} -eq 1 ]] && nested+=(--no-verify)
-		# JB_NO_VERIFY carries --no-verify past the nested run to
-		# install-uv's own fetch of astral's installer.
-		if uv_dir="$(JB_NO_VERIFY="${OPT_NO_VERIFY}" \
-			"${0}" "${nested[@]+"${nested[@]}"}" just-runit:pkg install-uv)" &&
+		# JRX_NO_VERIFY carries --no-verify past the nested run to
+		# install-uv's own fetch of astral's installer; the old name too,
+		# for a pkg.sh from before the rename.
+		if uv_dir="$(
+			export JRX_NO_VERIFY="${OPT_NO_VERIFY}" JB_NO_VERIFY="${OPT_NO_VERIFY}" # jb-compat
+			"${0}" "${nested[@]+"${nested[@]}"}" just-runit:pkg install-uv
+		)" &&
 			[[ -n ${uv_dir} ]]; then
 			PATH="${uv_dir}:${PATH}"
 		fi
 		hash -r 2>/dev/null || true
 		command -v uv >/dev/null 2>&1 ||
-			_err "uv install failed; try manually: jbx just-runit:pkg install-uv"
+			_err "uv install failed; try manually: jrx just-runit:pkg install-uv"
 	fi
 
 	_log "using uv run"
@@ -2945,7 +2948,7 @@ if [[ ${OPT_FETCH} -eq 1 ]]; then
 	exit 0
 fi
 
-# A PowerShell script is the jbx function's to run, in its session.
+# A PowerShell script is the jrx function's to run, in its session.
 if [[ ${_PS1} -eq 1 ]]; then
 	_ps1_handoff "${URL}" "${SCRIPT}"
 	exit 0

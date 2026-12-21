@@ -1,4 +1,4 @@
-# Mirror artifacts are synced verbatim from just-bashit by mirror.yml — never
+# Mirror artifacts are synced verbatim from just-runit by mirror.yml — never
 # reformat them here or they drift from source. Everything else is hand-owned.
 exclude: ^(jbs/|get-jb\.sh|get-jb\.ps1|just-runit|install-deps\.sh)
 

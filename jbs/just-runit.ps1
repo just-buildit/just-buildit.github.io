@@ -351,7 +351,7 @@ function Invoke-JbRunit {
         # stderr into a terminating NativeCommandError when the preference
         # is Stop -- so a script that merely warned would kill the run.
         $ErrorActionPreference = "Continue"
-        # Pipeline input (`"v" | jbx secret set NAME`) goes to the script's
+        # Pipeline input (`"v" | just-runit secret set NAME`) goes to the script's
         # stdin; with none, the script keeps the console's.
         # UTF-8, without a byte-order mark, for the pipe: $OutputEncoding is
         # US-ASCII in Windows PowerShell 5.1, which turns every non-ASCII

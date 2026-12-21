@@ -286,7 +286,7 @@ function Get-JbProfileBlock {
     foreach ($name in 'jrx', 'jbx', 'just-runit') {
         # Pipeline input reaches the runner only when there is some: a bare
         # `$input | & ...` would also close the script's stdin, and a script
-        # that prompts (jbx secret set) would read an empty one.
+        # that prompts (just-runit secret set) would read an empty one.
         $lines += "function global:$name { if (`$MyInvocation.ExpectingInput) { `$input | & '$r' @args } else { & '$r' @args } }"
     }
     , $lines

@@ -81,7 +81,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.19.0'
+$script:RunitVersion = '0.20.0'
 $script:DefaultBase = 'https://just-buildit.github.io/jbs'
 
 function Get-JbBase {

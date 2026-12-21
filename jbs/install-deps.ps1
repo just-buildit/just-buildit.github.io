@@ -209,7 +209,9 @@ function Install-JbWingetVisualStudio {
         Write-Note "$Id is present without $($Require -join ', '); modifying $shell"
         $setupArgs = @('modify', '--installPath', $shell) + ($add | ForEach-Object { $_ -split ' ' }) +
             @('--includeRecommended', '--quiet', '--norestart')
-        $sp = @{ FilePath = $setup; ArgumentList = $setupArgs; Wait = $true; PassThru = $true }
+        # One quoted string, not the array: Start-Process would split a
+        # --installPath under "Program Files" at its space.
+        $sp = @{ FilePath = $setup; ArgumentList = (Join-JbCommandLine $setupArgs); Wait = $true; PassThru = $true }
         if (-not (Test-JbElevated)) { $sp.Verb = 'RunAs' }
         $rc = (Start-Process @sp).ExitCode
     } else {

@@ -139,6 +139,41 @@ Describe 'msvc-env.ps1 guards' {
         }
     }
 
+    # A stub vswhere that knows one Visual Studio, with one component. Asking
+    # for the other component finds nothing, so each arch is proven to ask for
+    # its own: the x86/x64 id for an arm64 target is refused here.
+    It 'finds the <has> tools for <arch>, and refuses without them' -TestCases @(
+        @{ arch = 'arm64'; has = 'ARM64'; other = 'x86.x64' }
+        @{ arch = 'x64_arm64'; has = 'ARM64'; other = 'x86.x64' }
+        @{ arch = 'X64_ARM64'; has = 'ARM64'; other = 'x86.x64' }
+        @{ arch = 'x64'; has = 'x86.x64'; other = 'ARM64' }
+        @{ arch = 'arm64_amd64'; has = 'x86.x64'; other = 'ARM64' }
+    ) {
+        param($arch, $has, $other)
+        $target = if ($has -eq 'ARM64') { 'arm64' } else { 'x64' }
+        $build = Join-Path $script:dir 'VC/Auxiliary/Build'
+        $null = New-Item -ItemType Directory -Path $build
+        Set-Content -LiteralPath (Join-Path $build 'vcvarsall.bat') `
+            -Value "@set VSCMD_ARG_TGT_ARCH=$target"
+        $vswhere = Join-Path $script:dir 'vswhere.ps1'
+        $prefix = 'Microsoft.VisualStudio.Component.VC.Tools.'
+
+        foreach ($installed in $has, $other) {
+            Set-Content -LiteralPath $vswhere -Value (
+                "if (`$args -ccontains '$prefix$installed') { '$($script:dir)' }")
+            $out = & pwsh -NoProfile -File $script:envScript $arch `
+                -VswherePath $vswhere 2>&1 | Out-String
+            $rc = $LASTEXITCODE
+            if ($installed -eq $has) {
+                if ($rc -ne 0) { throw "exit ${rc}: $out" }
+            }
+            elseif ($rc -eq 0) { throw "accepted $arch with $other only: $out" }
+            elseif ($out -notmatch 'no Visual Studio with the C\+\+ tools') {
+                throw "wrong refusal: $out"
+            }
+        }
+    }
+
     It 'succeeds when the session already has the wanted arch' {
         # An idempotent re-run: vcvarsall sets the same arch again, so there
         # is nothing new to export, and that is fine.

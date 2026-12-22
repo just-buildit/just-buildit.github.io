@@ -13,7 +13,7 @@
 # when WSL launched that shell and appendWindowsPath is on. A shell reached
 # over ssh (Tailscale SSH, VS Code Remote-SSH) has none of them, yet interop
 # works: the program runs when called by its full path. Measured 2026-09-27
-# on yoga-x2p -- a WSL terminal had 14 /mnt/c PATH entries, the ssh'd-in
+# on a WSL test machine -- a WSL terminal had 14 /mnt/c PATH entries, the ssh'd-in
 # session 0, and /mnt/c/Windows/System32/cmd.exe ran from both.
 
 # Enforce sourcing of the script by taking advantage of the fact that return
@@ -89,7 +89,7 @@ win-home() {
 # return 1. With it, every elevated step after a box's first runs over ssh:
 # an admin logged in by key over Windows OpenSSH gets the full (High
 # Mandatory Level) token, with no UAC prompt -- nobody has to be at the
-# desktop (measured on yoga-x2p and zen-x2elite, 2026-09-28).
+# desktop (measured on two WSL test machines, 2026-09-28).
 #
 # The host is WSL's default gateway (NAT networking), then, if that does not
 # answer, this machine's Windows tailnet address (`tailscale.exe ip -4`).
@@ -97,7 +97,7 @@ win-home() {
 # through jb-sshd-wsl, a rule pinned to WSL's adapter; on a box set up before
 # the task that re-pins it existed, the first reboot strands it, and the
 # step that would register the task could not reach Windows through the rule
-# it repairs (#218, measured on yoga-x2p 2026-11-07). The tailnet route is
+# it repairs (#218, measured on a WSL test machine 2026-11-07). The tailnet route is
 # what `ssh <box>-win` uses. Each host is trusted only after one round trip
 # proves two things: the far end's %COMPUTERNAME% is this machine's -- so a
 # gateway or address that is some other box is never mistaken for the host
@@ -120,7 +120,7 @@ WIN_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=acce
 # Bash's own $HOSTNAME, not hostname(1): Fedora's WSL image has no hostname
 # command, so `hostname -s || hostname || echo id_ed25519` named every key
 # there `id_ed25519`, commented `matt@id_ed25519` (FedoraLinux-44 on
-# swiftgo-ultra7, 2026-10-03). Bash sets HOSTNAME from gethostname() at
+# a Windows test machine, 2026-10-03). Bash sets HOSTNAME from gethostname() at
 # startup; an inherited value wins, which is what lets a test pin it.
 #
 # Example:

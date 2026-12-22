@@ -230,17 +230,238 @@ function Get-JbVsInstance {
     $out | Where-Object { $_ } | Select-Object -First 1
 }
 
+# The ONE elevation check. Test-JbElevated runs it in this process, and
+# Get-JbAdminChannel sends its text to the far end of an ssh session, so
+# "is this elevated?" cannot mean two different things in two places.
+#
+# ONE line on purpose: its text becomes part of a Windows command line.
+$JbElevatedCheck = { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+
 function Test-JbElevated {
     <#
     .SYNOPSIS
         Is this PowerShell running as an administrator?
+    .DESCRIPTION
+        JRX_WIN_ELEVATED=1 or 0 answers instead, for a test: CI's Windows
+        runners are elevated, so a test that did not pin it would test the
+        runner. setup-system.sh's win-elevated honours the same variable.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param()
-    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
-    ([Security.Principal.WindowsPrincipal]$id).IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($env:JRX_WIN_ELEVATED -eq '1') { return $true }
+    if ($env:JRX_WIN_ELEVATED -eq '0') { return $false }
+    [bool](& $JbElevatedCheck)
+}
+
+function ConvertTo-JbArgument {
+    <#
+    .SYNOPSIS
+        Quote one argument for a Windows command line, by the rules
+        CommandLineToArgvW (and .NET on every OS) parse it back with.
+    .EXAMPLE
+        ConvertTo-JbArgument 'a b'   # "a b"
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+    if ($Value -and $Value -notmatch '[\s"]') { return $Value }
+    # Backslashes are literal except before a quote, where they double; a
+    # quote is escaped; trailing backslashes double before the closing quote.
+    $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
+    '"' + [regex]::Replace($escaped, '(\\+)$', '$1$1') + '"'
+}
+
+function Start-JbProcess {
+    <#
+    .SYNOPSIS
+        Start a program with its stdout and stderr going to FILES; return
+        the process.
+    .DESCRIPTION
+        Files, not pipes: Windows' ssh.exe, with its output on a pipe in a
+        session that has no console (an ssh session, a hidden window), never
+        exits. Measured 2026-12-21: every pipe form hung -- PowerShell
+        capture, 2>&1, a .NET Process with stdin closed, ssh -n -- while the
+        same call writing to a file answered in under half a second (#29).
+        A .ps1 runs under this PowerShell, so a test can stand in a script
+        for a program.
+    .EXAMPLE
+        $p = Start-JbProcess -FilePath ssh.exe -ArgumentList '-V' -StdOut o.txt -StdErr e.txt
+    #>
+    [CmdletBinding(SupportsShouldProcess = $false)]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'starts a process; changes nothing itself')]
+    [OutputType([Diagnostics.Process])]
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [Parameter(Mandatory)][string]$StdOut,
+        [Parameter(Mandatory)][string]$StdErr
+    )
+    if ($FilePath -like '*.ps1') {
+        $ArgumentList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $FilePath) + $ArgumentList
+        $FilePath = (Get-Process -Id $PID).Path
+    }
+    $line = ($ArgumentList | ForEach-Object { ConvertTo-JbArgument $_ }) -join ' '
+    $start = @{ FilePath = $FilePath; PassThru = $true; NoNewWindow = $true
+        RedirectStandardOutput = $StdOut; RedirectStandardError = $StdErr }
+    if ($line) { $start.ArgumentList = $line }
+    $p = Start-Process @start
+    # Without the handle taken now, Windows PowerShell can report no
+    # ExitCode once the process has gone.
+    $null = $p.Handle
+    $p
+}
+
+function Get-JbAdminChannel {
+    <#
+    .SYNOPSIS
+        The ssh destination (user@host) of this machine's OWN sshd when it
+        answers as this machine and elevated; nothing otherwise.
+    .DESCRIPTION
+        An administrator logged in by key over Windows OpenSSH gets the full
+        elevated token, with no UAC prompt -- so once a machine's sshd is set
+        up, an elevated step can run over this channel and nobody has to be
+        at the desktop. setup-system.sh's win-admin-channel does the same from
+        WSL (#29).
+
+        The host is 127.0.0.1, or JRX_WIN_HOST. It is trusted only after one
+        round trip shows the far end's COMPUTERNAME is this machine's and its
+        session passes $JbElevatedCheck, so some other box is never mistaken
+        for this one. BatchMode: a key that is not accepted fails at once
+        instead of asking for a password.
+    .PARAMETER Ssh
+        The ssh client to run. Any command: a test passes a stub.
+    .PARAMETER KeyPath
+        The private key to offer (-i), when it exists.
+    .PARAMETER TimeoutMs
+        How long the far end has to answer before there is no channel.
+    .EXAMPLE
+        if ($d = Get-JbAdminChannel -Ssh ssh.exe) { ssh.exe $d whoami }
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Ssh,
+        [string]$KeyPath,
+        [int]$TimeoutMs = 20000
+    )
+    $user = $env:USERNAME
+    $name = $env:COMPUTERNAME
+    if (-not $user -or -not $name) { return }
+    $hostName = $(if ($env:JRX_WIN_HOST) { $env:JRX_WIN_HOST } else { '127.0.0.1' })
+    $dest = "$user@$hostName"
+    $opts = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+        '-o', 'StrictHostKeyChecking=accept-new')
+    if ($KeyPath -and (Test-Path -LiteralPath $KeyPath -PathType Leaf)) {
+        $opts += @('-i', $KeyPath)
+    }
+    $probe = '$env:COMPUTERNAME; & {' + $JbElevatedCheck.ToString().Trim() + '}'
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('jrx-probe-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        # A client that cannot run at all is "no channel", never an error:
+        # the caller falls through to its next route.
+        try {
+            $p = Start-JbProcess -FilePath $Ssh -ArgumentList (@('-n') + $opts + @($dest, $probe)) `
+                -StdOut "$tmp.out" -StdErr "$tmp.err"
+        } catch { return }
+        # ConnectTimeout bounds only the connect; a far end that takes the
+        # session and never answers is bounded here.
+        if (-not $p.WaitForExit($TimeoutMs)) {
+            try { $p.Kill() } catch { $null = $_ }
+            return
+        }
+        $p.WaitForExit()
+        if ($p.ExitCode -ne 0) { return }
+        $out = @(Get-Content -LiteralPath "$tmp.out" -ErrorAction SilentlyContinue |
+                ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    } finally {
+        Remove-Item -LiteralPath "$tmp.out", "$tmp.err" -Force -ErrorAction SilentlyContinue
+    }
+    if ($out.Count -eq 2 -and $out[0] -eq $name -and $out[1] -eq 'True') { $dest }
+}
+
+function Get-JbAdminRoute {
+    <#
+    .SYNOPSIS
+        How a step that needs admin runs here: Route 'elevated', 'ssh' (with
+        Dest), 'skip' or 'uac', first match wins.
+    .DESCRIPTION
+        The order setup-system.sh's win-admin-route takes: this shell is
+        already elevated; else the admin ssh channel (no prompt); else, under
+        -AssumeYes, skip (an unattended run must never sit on a hidden
+        prompt); else one UAC prompt.
+    .EXAMPLE
+        $r = Get-JbAdminRoute -Ssh ssh.exe; $r.Route
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Ssh,
+        [string]$KeyPath,
+        [switch]$AssumeYes
+    )
+    if (Test-JbElevated) { return [pscustomobject]@{ Route = 'elevated'; Dest = $null } }
+    if ($Ssh) {
+        $d = Get-JbAdminChannel -Ssh $Ssh -KeyPath $KeyPath
+        if ($d) { return [pscustomobject]@{ Route = 'ssh'; Dest = $d } }
+    }
+    if ($AssumeYes) { return [pscustomobject]@{ Route = 'skip'; Dest = $null } }
+    [pscustomobject]@{ Route = 'uac'; Dest = $null }
+}
+
+function Wait-JbLoggedProcess {
+    <#
+    .SYNOPSIS
+        Wait for Process, relaying each new line of Log as it is written;
+        return the exit code.
+    .DESCRIPTION
+        An elevated run in a hidden window can only report through a file.
+        Printed at the end, that file made a long run look hung (#29). The
+        log is re-read on each poll with ReadWrite sharing, so the writer is
+        never locked out; a UTF-8 byte-order mark is dropped.
+    .PARAMETER OnLine
+        Called with each new line.
+    #>
+    # $Log and $OnLine are read inside the $drain scriptblock, which the
+    # analyzer does not follow.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSReviewUnusedParameter', 'Log', Justification = 'read in $drain')]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSReviewUnusedParameter', 'OnLine', Justification = 'read in $drain')]
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory)][Diagnostics.Process]$Process,
+        [Parameter(Mandatory)][string]$Log,
+        [Parameter(Mandatory)][scriptblock]$OnLine,
+        [int]$PollMs = 500
+    )
+    $null = $Process.Handle  # keeps ExitCode readable once it has gone
+    $state = @{ Seen = 0 }
+    # Relays the lines not yet relayed. Until the end, the last piece is a
+    # line the writer may still be writing (the text does not end in a
+    # newline yet), so it waits for a later poll; at the end it goes too.
+    $drain = {
+        param([bool]$Final)
+        if (-not (Test-Path -LiteralPath $Log)) { return }
+        try {
+            $fs = [IO.File]::Open($Log, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $text = [IO.StreamReader]::new($fs, $true).ReadToEnd() }
+            finally { $fs.Dispose() }
+        } catch { return }
+        $lines = $text.TrimStart([char]0xFEFF) -split "\r?\n"
+        $upTo = $(if ($Final) { $lines.Count } else { $lines.Count - 1 })
+        for ($k = $state.Seen; $k -lt $upTo; $k++) {
+            if ($Final -and $k -eq $lines.Count - 1 -and -not $lines[$k]) { break }
+            & $OnLine $lines[$k]
+        }
+        if ($state.Seen -lt $upTo) { $state.Seen = $upTo }
+    }
+    while (-not $Process.WaitForExit($PollMs)) { & $drain $false }
+    $Process.WaitForExit()
+    & $drain $true
+    $Process.ExitCode
 }
 
 function Join-JbCommandLine {

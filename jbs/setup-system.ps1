@@ -101,9 +101,7 @@
     Exit status: 0 every step ok or skipped, 1 at least one step failed,
     2 a bad argument.
 
-    Not ported from setup-system.sh yet: the `installed` report at the end,
-    and the sshd step's route over an admin ssh channel (a UAC prompt, or an
-    already-elevated shell, is what this version has).
+    Not ported from setup-system.sh yet: the `installed` report at the end.
 #>
 
 [CmdletBinding()]
@@ -765,84 +763,127 @@ function Invoke-SshdStep {
     $argList = @('-GitHubUser', $user, '-PwshVersion', $PwshVersion, '-SshAgent')
     if ($SshdAllow) { $argList += @('-RemoteAddress', ($SshdAllow -join ',')) }
     $shown = ($argList | ForEach-Object { if ($_ -match '^-') { $_ } else { "'$_'" } }) -join ' '
-    $elevated = Test-JbElevated
+    # How it elevates, first match wins (Get-JbAdminRoute, the order
+    # setup-system.sh takes): this shell already is; the admin ssh channel to
+    # this machine's own sshd -- every run after a box's first, no prompt
+    # (#29); under -Yes, not at all; else one UAC prompt.
+    # JRX_WIN_ADMIN_SSH=0 takes the channel off the ladder: the tests pin it,
+    # so a test run on a box whose sshd is set up never really elevates.
+    $sshExe = $(if ($env:JRX_WIN_ADMIN_SSH -ne '0') { Get-JbWindowsOpenSsh -Name 'ssh.exe' })
+    $keyPath = Join-Path (Join-Path $HOME '.ssh') (Get-JbKeyName)
+    $route = Get-JbAdminRoute -Ssh "$sshExe" -KeyPath $keyPath -AssumeYes:$Yes
+    $uacHint = 'approve the UAC prompt on the Windows desktop to continue ' +
+    '(no dialog? it waits as a flashing shield on the taskbar: click it)'
 
     if ($DryRun) {
-        if ($elevated) { Write-Info 'would run windows-sshd.ps1 here, already elevated, no prompt:' }
-        elseif ($Yes) {
-            Write-Info 'would skip it under -Yes: not elevated, and -Yes never raises a UAC prompt'
-            Add-Result 'sshd:    skipped (not elevated; -Yes) (dry run)'
-            Add-JbAgentKey
-            return
-        } else { Write-Info 'would raise a UAC prompt and run windows-sshd.ps1, elevated:' }
+        switch ($route.Route) {
+            'elevated' { Write-Info 'would run windows-sshd.ps1 here, already elevated, no prompt:' }
+            'ssh' { Write-Info "would run windows-sshd.ps1 over the admin ssh channel ($($route.Dest)), no UAC prompt:" }
+            'skip' {
+                Write-Info 'would skip it under -Yes: not elevated, and -Yes never raises a UAC prompt'
+                Add-Result 'sshd:    skipped (not elevated; -Yes) (dry run)'
+                Add-JbAgentKey
+                return
+            }
+            default { Write-Info 'would raise a UAC prompt and run windows-sshd.ps1, elevated:' }
+        }
         Write-Info "  windows-sshd.ps1 $shown"
         Add-Result 'sshd:    ok (dry run)'
         Add-JbAgentKey
         return
     }
-    if (-not $elevated -and $Yes) {
+    if ($route.Route -eq 'skip') {
         Write-Warn '-Yes never raises a UAC prompt, and this shell is not elevated'
         Add-Result 'sshd:    skipped (not elevated; run from an administrator PowerShell)'
         Add-JbAgentKey
         return
     }
 
-    # The elevated body goes to a file beside a copy of the script, and the
-    # UAC hop is `pwsh -File launch.ps1`: one plain argument. A command
-    # string would cross three quoting rules (this script's, Start-Process's
-    # argument list, and the new process's own). An elevated process cannot
-    # be relied on to read a \\wsl.localhost path, so the copy is local.
-    # A fresh, unpredictably named directory each run, not a fixed one a
-    # process could be waiting to write into between the copy and the
+    # The elevated body goes to a file beside a copy of the script. A
+    # command string would cross three quoting rules (this script's,
+    # Start-Process's argument list, and the new process's own). An elevated
+    # process cannot be relied on to read a \\wsl.localhost path, so the copy
+    # is local. A fresh, unpredictably named directory each run, not a fixed
+    # one a process could be waiting to write into between the copy and the
     # elevated run. It narrows the window; it is not a boundary against a
     # hostile process of the same user, which could still race it.
-    $work = Join-Path ([IO.Path]::GetTempPath()) ('jb-windows-sshd-' + [Guid]::NewGuid().ToString('N'))
+    $leaf = 'jb-windows-sshd-' + [Guid]::NewGuid().ToString('N')
+    $work = Join-Path ([IO.Path]::GetTempPath()) $leaf
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     Copy-Item -LiteralPath $script -Destination (Join-Path $work 'windows-sshd.ps1') -Force
     $log = Join-Path $work 'log.txt'
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
     $callArgs = ($argList | ForEach-Object { if ($_ -match '^-') { $_ } else { & $q $_ } }) -join ' '
-    @"
+
+    if ($route.Route -eq 'ssh') {
+        Write-Info "running over the admin ssh channel ($($route.Dest)) - no UAC prompt"
+        # The far end is this user on this machine, so the same TEMP: the
+        # copy is named by its leaf, a GUID, never a spliced-in path. Its
+        # output goes to the log FILE (Start-JbProcess says why not a pipe)
+        # and is relayed from there while it runs.
+        $remote = "& (Join-Path ([IO.Path]::GetTempPath()) '$leaf\windows-sshd.ps1') $callArgs"
+        $opts = @('-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+            '-o', 'StrictHostKeyChecking=accept-new')
+        if (Test-Path -LiteralPath $keyPath -PathType Leaf) { $opts += @('-i', $keyPath) }
+        $p = Start-JbProcess -FilePath $sshExe -ArgumentList ($opts + @($route.Dest, $remote)) `
+            -StdOut $log -StdErr "$log.err"
+        $rc = Wait-JbLoggedProcess -Process $p -Log $log -OnLine { param($l) Write-Info $l }
+        if ($rc -ne 0) {
+            Get-Content -LiteralPath "$log.err" -ErrorAction SilentlyContinue |
+                Where-Object { $_ -and $_ -notmatch '^\*\* ' } | ForEach-Object { Write-Warn $_ }
+        }
+    } else {
+        # Windows PowerShell 5.1 runs the elevated body, whichever pwsh runs
+        # this: windows-sshd.ps1 is written for 5.1, and its DISM cmdlets are
+        # 5.1's own. Elevating this process's own exe elevated the Store
+        # PowerShell when that was the one running, and DISM's COM classes
+        # are not registered there ("Class not registered", #29). Each line
+        # is appended as it comes, so the log can be relayed while it runs.
+        $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        @"
 `$log = Join-Path `$PSScriptRoot 'log.txt'
 try {
-    & (Join-Path `$PSScriptRoot 'windows-sshd.ps1') $callArgs *>&1 |
-        Out-File -FilePath `$log -Encoding utf8
+    & (Join-Path `$PSScriptRoot 'windows-sshd.ps1') $callArgs *>&1 | ForEach-Object {
+        Add-Content -LiteralPath `$log -Value ((`$_ | Out-String).TrimEnd()) -Encoding UTF8
+    }
     exit 0
 } catch {
-    `$_ | Out-File -FilePath `$log -Append -Encoding utf8
+    Add-Content -LiteralPath `$log -Value ((`$_ | Out-String).TrimEnd()) -Encoding UTF8
     exit 1
 }
 "@ | Set-Content -LiteralPath (Join-Path $work 'run.ps1') -Encoding utf8
-    # A declined UAC prompt is a NON-terminating error: without Stop the
-    # launcher runs on to `exit $null.ExitCode`, which is exit 0 - success.
-    @'
+        # A declined UAC prompt is a NON-terminating error: without Stop the
+        # launcher runs on to `exit $null.ExitCode`, which is exit 0 - success.
+        @'
 $ErrorActionPreference = 'Stop'
 $run = Join-Path $PSScriptRoot 'run.ps1'
-$exe = (Get-Process -Id $PID).Path
-$p = Start-Process $exe -Verb RunAs -PassThru -WindowStyle Hidden `
+$ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$p = Start-Process $ps51 -Verb RunAs -PassThru -WindowStyle Hidden `
     -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$run`""
 $p.WaitForExit()
 exit $p.ExitCode
 '@ | Set-Content -LiteralPath (Join-Path $work 'launch.ps1') -Encoding utf8
 
-    $entry = if ($elevated) { 'run.ps1' } else { 'launch.ps1' }
-    if ($elevated) { Write-Info 'already elevated - running it here, no UAC prompt' }
-    else { Write-Info 'approve the UAC prompt on the Windows desktop to continue' }
-    & (Get-PwshExe) -NoProfile -ExecutionPolicy Bypass -File (Join-Path $work $entry)
-    $rc = $LASTEXITCODE
+        $entry = $(if ($route.Route -eq 'elevated') { 'run.ps1' } else { 'launch.ps1' })
+        if ($route.Route -eq 'elevated') { Write-Info 'already elevated - running it here, no UAC prompt' }
+        else { Write-Info $uacHint }
+        $p = Start-Process $ps51 -PassThru -NoNewWindow -ArgumentList '-NoProfile',
+        '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $work $entry)`""
+        $rc = Wait-JbLoggedProcess -Process $p -Log $log -OnLine { param($l) Write-Info $l }
+    }
 
     $logged = Test-Path -LiteralPath $log
-    if ($logged) { Get-Content -LiteralPath $log | ForEach-Object { Write-Info $_ } }
     if ($rc -eq 0) {
-        Add-Result "sshd:    ok (keys from github.com/$user.keys)"
-    } elseif (-not $logged -and $elevated) {
+        $how = $(if ($route.Route -eq 'ssh') { ', over ssh' } else { '' })
+        Add-Result "sshd:    ok (keys from github.com/$user.keys$how)"
+    } elseif (-not $logged -and $route.Route -eq 'elevated') {
         Write-Warn "run.ps1 did not start (exit $rc)"
         Add-Result 'sshd:    failed (see above)'
-    } elseif (-not $logged) {
+    } elseif (-not $logged -and $route.Route -eq 'uac') {
         Write-Warn 'the elevated run did not start - was the UAC prompt declined?'
         Add-Result 'sshd:    failed (not elevated)'
-    } elseif ((Get-Content -LiteralPath $log -Raw) -match 'reboot pending:') {
+    } elseif ($logged -and (Get-Content -LiteralPath $log -Raw) -match 'reboot pending:') {
         Add-Result 'sshd:    failed (Windows reboot pending: reboot, then re-run setup-system -Steps sshd)'
     } else {
         Add-Result 'sshd:    failed (see the log above)'

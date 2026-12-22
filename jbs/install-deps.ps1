@@ -153,7 +153,7 @@ function Install-JbWingetBare {
         return $true
     }
     Write-Note "installing $Id"
-    & $Winget install --id $Id @(Get-JbWingetFlag) | Out-Host
+    Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag))
     $rc = $LASTEXITCODE
     # The list probe, not $rc, decides: see the .DESCRIPTION.
     if (Test-JbWingetInstalled -Winget $Winget -Id $Id) {
@@ -216,7 +216,7 @@ function Install-JbWingetVisualStudio {
         $rc = (Start-Process @sp).ExitCode
     } else {
         Write-Note "installing $Id with $($Require -join ', ')"
-        & $Winget install --id $Id @(Get-JbWingetFlag) --override $override | Out-Host
+        Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag) + @('--override', $override))
         $rc = $LASTEXITCODE
     }
     if (Get-JbVsInstance -Require $Require) {

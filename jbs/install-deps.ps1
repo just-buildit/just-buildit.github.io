@@ -42,6 +42,18 @@
     present id is cancelled with -1978335135 (measured), which is why
     an install's exit code never decides whether to install.
 
+    The probe and the modify look only at an instance of the product the
+    winget id installs (Get-JbVsProduct: Microsoft.VisualStudio.BuildTools
+    is Microsoft.VisualStudio.Product.BuildTools), so an Enterprise that
+    has the ids never answers for Build Tools that lack them. Each message
+    names the instance: its product and its installation path.
+
+    Per architecture: `vs_requires_x64` and `vs_requires_arm64` are added
+    to vs_requires on that host only, and `arch = ["arm64"]` installs the
+    whole package there only. The host's architecture is the OS's, not
+    this process's (Get-JbHostArch). Every entry left out is named, with
+    why; an unknown architecture name is an error.
+
     Groups: every group in the file, unless [tools.install-deps] sets
     `groups = [...]`, unless -Group names them.
 
@@ -137,6 +149,60 @@ function Assert-VsId {
     }
 }
 
+function Get-WingetEntry {
+    <#
+    .SYNOPSIS
+        What this host installs for winget package Id of Group: Skip when
+        the package's `arch` list leaves this host out, else Require, the
+        vs_requires ids that apply here. Each thing left out is named, with
+        why, in the dry run and the real run alike.
+    .DESCRIPTION
+        vs_requires applies on every host; vs_requires_<arch> (one per name
+        in $JbArch) only on that one, merged after it (#31):
+
+            [dev.winget."Microsoft.VisualStudio.BuildTools"]
+            vs_requires       = ["Microsoft.VisualStudio.Workload.VCTools"]
+            vs_requires_arm64 = ["Microsoft.VisualStudio.Component.VC.Tools.ARM64"]
+
+        `arch = ["arm64"]` on the same table installs the whole package on
+        those hosts only. An architecture name that is not known, in either
+        place, is an error.
+    #>
+    param(
+        [Parameter(Mandatory)][Collections.IDictionary]$Document,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$HostArch
+    )
+    $where = "$Group.winget.`"$Id`""
+    $section = @($Group, 'winget', $Id)
+    $t = ConvertTo-JbTomlKey -Segment $section
+    $keys = @(if ($Document.Contains($t)) { $Document[$t].Keys })
+    $arch = @(Get-JbTomlArray -Document $Document -Section $section -Key arch)
+    Assert-JbArch -Table $where -Key arch -Name $arch
+    foreach ($k in $keys) {
+        if ($k -clike 'vs_requires_*') {
+            Assert-JbArch -Table $where -Key $k -Name $k.Substring('vs_requires_'.Length)
+        }
+    }
+    if ($arch.Count -gt 0 -and $HostArch -cnotin $arch) {
+        Write-Note "skip $Id`: $($arch -join ', ') only; this host is $HostArch"
+        return [pscustomobject]@{ Skip = $true; Require = @() }
+    }
+    $require = @(Get-JbTomlArray -Document $Document -Section $section -Key vs_requires)
+    Assert-VsId -Table $where -Id $require
+    foreach ($a in $JbArch) {
+        $ids = @(Get-JbTomlArray -Document $Document -Section $section -Key "vs_requires_$a")
+        Assert-VsId -Table $where -Id $ids
+        if ($a -ceq $HostArch) {
+            $require += $ids
+        } else {
+            foreach ($i in $ids) { Write-Note "skip $i for $Id`: $a only; this host is $HostArch" }
+        }
+    }
+    [pscustomobject]@{ Skip = $false; Require = $require }
+}
+
 function Install-JbWingetBare {
     <#
     .SYNOPSIS
@@ -171,7 +237,7 @@ function Install-JbWingetVisualStudio {
         required id, by the three paths in the .DESCRIPTION. $true when the
         final probe passes.
     #>
-    param([string]$Winget, [string]$Id, [string[]]$Require, [switch]$NoPrompt)
+    param([string]$Winget, [string]$Id, [string]$Product, [string[]]$Require, [switch]$NoPrompt)
     $add = $Require | ForEach-Object { "--add $_" }
     $override = "--quiet --wait --norestart $($add -join ' ') --includeRecommended"
     if ($DryRun) {
@@ -186,27 +252,31 @@ function Install-JbWingetVisualStudio {
         # No Visual Studio Installer yet: the winget install below brings it.
         Write-Note "no vswhere yet; $Id's installer will provide it"
     }
-    if (Get-JbVsInstance -Require $Require) {
-        Write-Note "$Id already installed (with $($Require -join ', '))"
+    # Only an instance of the product the table names answers, for the
+    # probe and the modify alike (#34); each message names it and its path.
+    $have = Get-JbVsInstance -Product $Product -Require $Require
+    if ($have) {
+        Write-Note "$Id already installed (with $($Require -join ', ')): $Product at $have"
         return $true
     }
     $rc = $null
     if (Test-JbWingetInstalled -Winget $Winget -Id $Id) {
-        $shell = Get-JbVsInstance
+        $shell = Get-JbVsInstance -Product $Product
         if (-not $shell) {
-            Write-Error "$Id`: winget lists it, but vswhere finds no instance" -ErrorAction Continue
+            Write-Error "$Id`: winget lists it, but vswhere finds no $Product instance" -ErrorAction Continue
             return $false
         }
         if (-not (Test-JbElevated)) {
             if ($NoPrompt) {
-                Write-Error ("$Id is present without $($Require -join ' '): skipped. " +
+                Write-Error ("$Id is present without $($Require -join ' '): skipped " +
+                    "the modify of $Product at $shell. " +
                     'Run from an elevated PowerShell, or without -Yes to get a UAC prompt.') `
                     -ErrorAction Continue
                 return $false
             }
         }
         $setup = Join-Path (Split-Path (Get-JbVswhere) -Parent) 'setup.exe'
-        Write-Note "$Id is present without $($Require -join ', '); modifying $shell"
+        Write-Note "$Id is present without $($Require -join ', '); modifying $Product at $shell"
         $setupArgs = @('modify', '--installPath', $shell) + ($add | ForEach-Object { $_ -split ' ' }) +
             @('--includeRecommended', '--quiet', '--norestart')
         # One quoted string, not the array: Start-Process would split a
@@ -219,7 +289,7 @@ function Install-JbWingetVisualStudio {
         Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag) + @('--override', $override))
         $rc = $LASTEXITCODE
     }
-    if (Get-JbVsInstance -Require $Require) {
+    if (Get-JbVsInstance -Product $Product -Require $Require) {
         if ($rc -in $RebootCode) {
             Write-Note "$Id`: done, reboot required (exit $rc)"
         } elseif ($rc -eq 0) {
@@ -229,7 +299,7 @@ function Install-JbWingetVisualStudio {
         }
         return $true
     }
-    Write-Error ("$Id`: failed, exit code $rc; vswhere finds no instance with " +
+    Write-Error ("$Id`: failed, exit code $rc; vswhere finds no $Product instance with " +
         ($Require -join ', ')) -ErrorAction Continue
     $false
 }
@@ -254,11 +324,9 @@ if (-not $Group) {
         Where-Object { $_ -ne 'tools' } | Select-Object -Unique)
 }
 
-$winget = Get-JbWinget
-if (-not $winget -and -not $DryRun) {
-    # winget ships in App Installer, which a fresh image may lack: install it.
-    $winget = Install-JbWinget
-}
+# A real run says which winget it uses, installing App Installer first when
+# a fresh image lacks it (#37). A dry run installs nothing.
+$winget = $(if ($DryRun) { Get-JbWinget } else { Install-JbWinget })
 if (-not $winget -and -not $DryRun) {
     [Console]::Error.WriteLine(
         'install-deps: winget not found. Install "App Installer" from the ' +
@@ -271,17 +339,29 @@ if (-not $winget -and $DryRun -and -not ((Test-Path Env:JRX_WINGET) -or (Test-Pa
 }
 if (-not $winget) { $winget = 'winget' }
 
+# From the OS, not this process: see Get-JbHostArch.
+$hostArch = Get-JbHostArch
 $planned = 0
 $failed = 0
 foreach ($g in $Group) {
     $packages = @(Get-JbTomlArray -Document $doc -Section $g, winget -Key packages)
     foreach ($id in $packages) {
+        # Counted even when skipped here: the file does name a package.
         $planned++
-        $require = @(Get-JbTomlArray -Document $doc -Section $g, winget, $id -Key vs_requires)
         try {
-            if ($require.Count -gt 0) {
-                Assert-VsId -Table "$g.winget.`"$id`"" -Id $require
-                $ok = Install-JbWingetVisualStudio -Winget $winget -Id $id -Require $require -NoPrompt:$Yes
+            $entry = Get-WingetEntry -Document $doc -Group $g -Id $id -HostArch $hostArch
+            $require = @($entry.Require)
+            if ($entry.Skip) {
+                $ok = $true
+            } elseif ($require.Count -gt 0) {
+                $product = Get-JbVsProduct -Id $id
+                if (-not $product) {
+                    throw ("[$g.winget.`"$id`"] vs_requires: $id is not a Visual Studio " +
+                        "edition's winget id (Microsoft.VisualStudio[.<year>]." +
+                        "<$($JbVsEdition -join '|')>), so no instance can be probed for it")
+                }
+                $ok = Install-JbWingetVisualStudio -Winget $winget -Id $id -Product $product `
+                    -Require $require -NoPrompt:$Yes
             } else {
                 $ok = Install-JbWingetBare -Winget $winget -Id $id
             }

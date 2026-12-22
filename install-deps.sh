@@ -382,25 +382,124 @@ _resolve_prefix() {
 # _win_exit.
 # ---------------------------------------------------------------------------
 
+# _vs_id_ok GROUP ID KEY VALUE -- return 1, naming it, unless VALUE (from
+# KEY of package ID's table) is a plain dotted name: it is placed on a
+# Windows command line, so it is refused rather than quoted.
+_vs_id_ok() {
+	[[ $4 =~ ^[A-Za-z0-9._-]+$ ]] && return 0
+	echo "error: [$1.winget.\"$2\"] $3: not a workload or component id: $4" >&2
+	return 1
+}
+
 # _vs_requires GROUP ID -- the vs_requires ids declared for winget package
-# ID, one per line; nothing for a bare id. Each is refused unless it is a
-# plain dotted name, because it is placed on a Windows command line.
+# ID, one per line; nothing for a bare id. Each must pass _vs_id_ok.
 _vs_requires() {
 	local _r
 	while IFS= read -r _r; do
-		if [[ ! ${_r} =~ ^[A-Za-z0-9._-]+$ ]]; then
-			echo "error: [$1.winget.\"$2\"] vs_requires: not a workload or component id: ${_r}" >&2
-			return 1
-		fi
+		_vs_id_ok "$1" "$2" vs_requires "${_r}" || return 1
 		printf '%s\n' "${_r}"
 	done < <(printf '%s\n' "${CONTENT}" |
 		toml_get_array "$1" "winget.\"$2\"" vs_requires)
 }
 
-# _powershell_bin, _win_path, _local_path, _ps_literal, _vs_installer_dir
-# and _vswhere live in pkg.sh, sourced above: setup-system's installed report
-# probes the vs_requires ids through the same _vswhere (#180), and its claude
-# step quotes a path through the same _ps_literal (#189).
+# ---------------------------------------------------------------------------
+# Per-architecture entries (#31). Beside vs_requires, which applies on every
+# host, vs_requires_<arch> (one per name in pkg.sh's _JB_ARCHES) is added on
+# that host only; `arch = [...]` installs the whole package on those hosts
+# only:
+#
+#   [dev.winget."Microsoft.VisualStudio.BuildTools"]
+#   vs_requires       = ["Microsoft.VisualStudio.Workload.VCTools"]
+#   vs_requires_arm64 = ["Microsoft.VisualStudio.Component.VC.Tools.ARM64"]
+#
+# The host is the Windows machine's (pkg.sh's _win_host_arch). Each entry
+# left out is named with why, in the dry run and the real run alike, and an
+# unknown architecture name is an error: misspelled, it would match no host
+# and its entry would vanish everywhere. install-deps.ps1's Get-WingetEntry
+# reads the same keys.
+# ---------------------------------------------------------------------------
+
+# Every record of the deps file (toml.sh's toml_records), read once, by
+# _winget_records_load: the arch keys are found by listing a package
+# table's keys, which no single-key reader can do.
+_WINGET_RECORDS=""
+_WINGET_RECORDS_READ=0
+_winget_records_load() {
+	[ "${_WINGET_RECORDS_READ}" -eq 0 ] || return 0
+	_WINGET_RECORDS="$(printf '%s\n' "${CONTENT}" | toml_records)" || return 1
+	_WINGET_RECORDS_READ=1
+}
+
+# _in_list NAME ITEM... -- is NAME one of the ITEMs?
+_in_list() {
+	local _n="$1" _x
+	shift
+	for _x in "$@"; do
+		[ "${_n}" = "${_x}" ] && return 0
+	done
+	return 1
+}
+
+# _winget_entry GROUP ID -- settle what this host installs for winget
+# package ID of GROUP. Sets _ENTRY_SKIP to 1 when the package's `arch` list
+# leaves this host out, and _ENTRY_REQ to the vs_requires ids that apply
+# here: vs_requires, then vs_requires_<host>. Returns 1 on an unknown
+# architecture name or a bad id. Globals rather than output, so the skip
+# lines it prints are not captured.
+_winget_entry() {
+	local _g="$1" _id="$2" _tbl="$1.winget.$2" _t _k _kind _v _a _host _i _r _reqs
+	local -a _arch=() _per_a=() _per_v=()
+	_ENTRY_SKIP=0
+	_ENTRY_REQ=()
+	_host="$(_win_host_arch)"
+	while IFS=$'\t' read -r _t _k _kind _v; do
+		[ "${_t}" = "${_tbl}" ] || continue
+		case "${_k}" in
+		arch)
+			[ "${_kind}" != e ] || continue
+			_a="${_v}"
+			;;
+		vs_requires_*) _a="${_k#vs_requires_}" ;;
+		*) continue ;;
+		esac
+		# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
+		if ! _in_list "${_a}" "${_JB_ARCHES[@]}"; then
+			echo "error: [${_g}.winget.\"${_id}\"] ${_k}: unknown architecture '${_a}' (known: $(_vs_join "${_JB_ARCHES[@]}"))" >&2
+			return 1
+		fi
+		[ "${_kind}" != e ] || continue
+		if [ "${_k}" = arch ]; then
+			_arch+=("${_v}")
+		else
+			_per_a+=("${_a}")
+			_per_v+=("${_v}")
+		fi
+	done <<<"${_WINGET_RECORDS}"
+	if [ "${#_arch[@]}" -gt 0 ] && ! _in_list "${_host}" "${_arch[@]}"; then
+		echo "install-deps: skip ${_id}: $(_vs_join "${_arch[@]}") only; this host is ${_host}" >&2
+		_ENTRY_SKIP=1
+		return 0
+	fi
+	_reqs="$(_vs_requires "${_g}" "${_id}")" || return 1
+	while IFS= read -r _r; do
+		[ -n "${_r}" ] && _ENTRY_REQ+=("${_r}")
+	done <<<"${_reqs}"
+	for _a in "${_JB_ARCHES[@]}"; do
+		for _i in "${!_per_a[@]}"; do
+			[ "${_per_a[_i]}" = "${_a}" ] || continue
+			_vs_id_ok "${_g}" "${_id}" "vs_requires_${_a}" "${_per_v[_i]}" || return 1
+			if [ "${_a}" = "${_host}" ]; then
+				_ENTRY_REQ+=("${_per_v[_i]}")
+			else
+				echo "install-deps: skip ${_per_v[_i]} for ${_id}: ${_a} only; this host is ${_host}" >&2
+			fi
+		done
+	done
+}
+
+# _powershell_bin, _win_path, _local_path, _ps_literal, _vs_installer_dir,
+# _vswhere and _vs_product live in pkg.sh, sourced above; setup-system's
+# claude step quotes a path through the same _ps_literal (#189).
 
 # ---------------------------------------------------------------------------
 # _win_exit [--runas | --ssh DEST] EXE ARG... -- run Windows program EXE and set _WIN_RC
@@ -492,22 +591,23 @@ _win_exit() {
 # that release the fresh path reports 0; the HRESULT is kept for any other.
 _REBOOT_CODES=(3010 -1978334967 -1978334966 -1978334965)
 
-# _win_verdict WHAT DIR REQUIRES... -- the outcome of an install of WHAT,
-# decided by probing DIR's vswhere for REQUIRES again, with _WIN_RC only
-# shaping the report. Returns 1 unless the probe now passes.
+# _win_verdict WHAT DIR PRODUCT REQUIRES... -- the outcome of an install of
+# WHAT, decided by probing DIR's vswhere for an instance of PRODUCT with
+# REQUIRES again, with _WIN_RC only shaping the report. Returns 1 unless the
+# probe now passes.
 # If chains, not a case: a one-tab `0)` arm reads to the package-manager
 # gate in test/install-deps.bats as a _do_install arm.
 _win_verdict() {
-	local _what="$1" _dir="$2" _c _reboot=0
-	shift 2
+	local _what="$1" _dir="$2" _product="$3" _c _reboot=0
+	shift 3
 	for _c in "${_REBOOT_CODES[@]}"; do
 		[ "${_WIN_RC}" = "${_c}" ] && _reboot=1
 	done
-	if [ -z "$(_vswhere "${_dir}" -requires "$@")" ]; then
+	if [ -z "$(_vswhere "${_dir}" "${_product}" -requires "$@")" ]; then
 		if [ -z "${_WIN_RC}" ]; then
 			echo "error: ${_what}: no exit code reported (was the UAC prompt declined?)" >&2
 		else
-			echo "error: ${_what}: failed, exit code ${_WIN_RC}; vswhere finds no instance with $(_vs_join "$@")" >&2
+			echo "error: ${_what}: failed, exit code ${_WIN_RC}; vswhere finds no ${_product} instance with $(_vs_join "$@")" >&2
 		fi
 		return 1
 	fi
@@ -544,16 +644,17 @@ _vs_join() {
 	printf '%s\n' "${_s%, }"
 }
 
-# _vs_missing DIR ID... -- the ids vswhere finds in no instance, one per
-# line, each probed alone, so a message names only what is missing (#195).
+# _vs_missing DIR PRODUCT ID... -- the ids vswhere finds in no instance of
+# PRODUCT, one per line, each probed alone, so a message names only what is
+# missing (#195).
 # When every id is found alone, but no one instance has them all (two
 # instances, each with half), that answer would be empty, so every id is
 # printed instead: the message then names the set the probe asked for.
 _vs_missing() {
-	local _dir="$1" _r _any=0
-	shift
+	local _dir="$1" _product="$2" _r _any=0
+	shift 2
 	for _r in "$@"; do
-		if [ -z "$(_vswhere "${_dir}" -requires "${_r}")" ]; then
+		if [ -z "$(_vswhere "${_dir}" "${_product}" -requires "${_r}")" ]; then
 			printf '%s\n' "${_r}"
 			_any=1
 		fi
@@ -727,10 +828,20 @@ _vs_tail() {
 }
 
 # _winget_vs BIN ID REQUIRES... -- install winget package ID so that it
-# provides every REQUIRES id, by the three paths described above.
+# provides every REQUIRES id, by the three paths described above. Only an
+# instance of the product ID installs (_vs_product) is probed or modified,
+# and each message names it: product and installation path (#34).
 _winget_vs() {
-	local _w="$1" _p="$2" _r _dir _shell _override _log _what
+	local _w="$1" _p="$2" _r _dir _shell _override _log _what _product _have
 	shift 2
+	if ! _product="$(_vs_product "${_p}")"; then
+		echo "error: ${_p}: not a Visual Studio edition's winget id (Microsoft.VisualStudio[.<year>].<$(
+			IFS='|'
+			# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
+			printf '%s' "${_JB_VS_EDITIONS[*]}"
+		)>), so no instance can be probed for its vs_requires" >&2
+		return 1
+	fi
 	local -a _add=()
 	for _r in "$@"; do _add+=(--add "${_r}"); done
 	_override="$(
@@ -754,17 +865,18 @@ _winget_vs() {
 		echo "error: ${_p}: cannot locate the Visual Studio Installer directory" >&2
 		return 1
 	fi
-	if [ -n "$(_vswhere "${_dir}" -requires "$@")" ]; then
-		echo "install-deps: ${_p} already installed (with $(_vs_join "$@"))" >&2
+	_have="$(_vswhere "${_dir}" "${_product}" -requires "$@")"
+	if [ -n "${_have}" ]; then
+		echo "install-deps: ${_p} already installed (with $(_vs_join "$@")): ${_product} at ${_have}" >&2
 		return 0
 	fi
 	local -a _missing=()
-	while IFS= read -r _r; do _missing+=("${_r}"); done < <(_vs_missing "${_dir}" "$@")
+	while IFS= read -r _r; do _missing+=("${_r}"); done < <(_vs_missing "${_dir}" "${_product}" "$@")
 	_log="$(mktemp "${TMPDIR:-/tmp}/jb-vs-install.XXXXXX")" || return 1
 	if _winget_installed "${_w}" "${_p}"; then
-		_shell="$(_vswhere "${_dir}")"
+		_shell="$(_vswhere "${_dir}" "${_product}")"
 		if [ -z "${_shell}" ]; then
-			echo "error: ${_p}: winget lists it, but vswhere finds no instance" >&2
+			echo "error: ${_p}: winget lists it, but vswhere finds no ${_product} instance" >&2
 			return 1
 		fi
 		local _how _dest _via=()
@@ -774,13 +886,13 @@ _winget_vs() {
 		ssh) _via=(--ssh "${_dest}") ;;
 		skip)
 			# shellcheck disable=SC2154  # assigned in windows.sh, sourced above
-			echo "install-deps: ${_p} is present without $(_vs_join "${_missing[@]}"): skipped: ${WIN_NEEDS_ADMIN}" >&2
+			echo "install-deps: ${_p} is present without $(_vs_join "${_missing[@]}"): skipped: ${WIN_NEEDS_ADMIN} (it would modify ${_product} at ${_shell})" >&2
 			rm -f "${_log}"
 			return 1
 			;;
 		*) _via=(--runas) ;;
 		esac
-		echo "install-deps: ${_p} is present without $(_vs_join "${_missing[@]}"); modifying ${_shell}, $(_vs_modify_how "${_how}" "${_dest}")" >&2
+		echo "install-deps: ${_p} is present without $(_vs_join "${_missing[@]}"); modifying ${_product} at ${_shell}, $(_vs_modify_how "${_how}" "${_dest}")" >&2
 		_what="${_p} (setup.exe modify)"
 		_vs_run "${_what}" "${_log}" ${_via[@]+"${_via[@]}"} "${_dir}/setup.exe" modify \
 			--installPath "${_shell}" "${_add[@]}" --includeRecommended --quiet --norestart
@@ -790,7 +902,7 @@ _winget_vs() {
 		_vs_run "${_what}" "${_log}" "${_w}" install --id "${_p}" \
 			"${_WINGET_INSTALL_FLAGS[@]}" --override "${_override}"
 	fi
-	if ! _win_verdict "${_what}" "${_dir}" "$@"; then
+	if ! _win_verdict "${_what}" "${_dir}" "${_product}" "$@"; then
 		_vs_tail "${_log}"
 		return 1
 	fi
@@ -896,16 +1008,17 @@ _do_install() {
 		# unlike every other manager here, each of which takes a list. A
 		# second id on the line is read as an argument to the first and the
 		# install silently covers less than the manifest asked for.
-		local _reqs _r
-		local -a _req
+		_winget_records_load || exit 1
 		for _p in "$@"; do
+			# What this host takes of the package: none of it, under an
+			# `arch` that leaves it out, else its vs_requires for this
+			# architecture (_winget_entry). _group is the main loop's.
+			_winget_entry "${_group}" "${_p}" || exit 1
+			[ "${_ENTRY_SKIP}" -eq 0 ] || continue
 			# A package that provides VS workloads is probed for them, not
-			# by its id (see _winget_vs). _group is the main loop's.
-			_reqs="$(_vs_requires "${_group}" "${_p}")" || exit 1
-			if [ -n "${_reqs}" ]; then
-				_req=()
-				while IFS= read -r _r; do _req+=("${_r}"); done <<<"${_reqs}"
-				_winget_vs "${_w}" "${_p}" "${_req[@]}" || exit 1
+			# by its id (see _winget_vs).
+			if [ "${#_ENTRY_REQ[@]}" -gt 0 ]; then
+				_winget_vs "${_w}" "${_p}" "${_ENTRY_REQ[@]}" || exit 1
 				continue
 			fi
 			# Not probed during a dry run: -n has to print the same plan on

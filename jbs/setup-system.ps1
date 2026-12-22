@@ -226,6 +226,8 @@ function Invoke-Child {
     $rc = $LASTEXITCODE
     foreach ($l in $lines) {
         $t = "$l".TrimEnd()
+        # A child's winget relays its redraws as lines too; drop them here.
+        if (Test-JbProgressFrame $t) { continue }
         if ($t -match '^result: (.*)$') { $result = $Matches[1] }
         elseif ($t -ne '') { Write-Info $t }
     }
@@ -490,7 +492,7 @@ function Install-JbPython3 {
         }
         Write-Info "no Python runs: installing $PythonWingetId"
         $before = @(Get-JbRegistryPathEntry)
-        & $winget install --id $PythonWingetId @(Get-JbWingetFlag) | Out-Host
+        Invoke-JbWinget -Winget $winget -Arguments (@('install', '--id', $PythonWingetId) + @(Get-JbWingetFlag))
         # The installer writes the user Path, which this process predates.
         Add-JbNewPathEntry -Before $before
         $exe = Get-JbPythonExe
@@ -1031,7 +1033,7 @@ function Invoke-ToolsStep {
         if ($DryRun) { Write-Info "would run: $line" }
         else {
             Write-Info 'installing uv'
-            & $winget install --id astral-sh.uv @(Get-JbWingetFlag) | Out-Host
+            Invoke-JbWinget -Winget $winget -Arguments (@('install', '--id', 'astral-sh.uv') + @(Get-JbWingetFlag))
             # winget links a portable package into its Links directory and
             # adds it to the USER path, which this process predates.
             Add-JbWingetLinkDir
@@ -1094,7 +1096,7 @@ function Invoke-ClaudeStep {
             Add-Result 'claude:  ok (dry run)'
             return
         }
-        & $winget install --id $id @(Get-JbWingetFlag) | Out-Host
+        Invoke-JbWinget -Winget $winget -Arguments (@('install', '--id', $id) + @(Get-JbWingetFlag))
         if (Test-JbWingetInstalled -Winget $winget -Id $id) {
             Add-JbWingetLinkDir
             Write-Info "run 'claude' to sign in"

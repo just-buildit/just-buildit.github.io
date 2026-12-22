@@ -67,6 +67,56 @@ function Get-JbWinget {
     if ($cmd) { $cmd.Source }
 }
 
+# A line that is only a redraw: winget's spinner frame ("  - "), a progress
+# bar of block characters with its count ("<bar>  1.20 MB / 5.00 MB",
+# "<bar>  40%"), or blank. winget redraws them with a bare CR; PowerShell, reading a native
+# program's output, ends a line at a bare CR too, so each redraw arrived as
+# its own line. The bar glyphs are matched as any run of non-spaces, since
+# their decoding follows the console's code page.
+$JbProgressFrame = '^\s*(?:[-\\|/]|\S*\s*[\d.]+\s*[KMG]?B\s*/\s*[\d.]+\s*[KMG]?B|\S*\s*\d{1,3}%)?\s*$'
+
+function Test-JbProgressFrame {
+    <#
+    .SYNOPSIS
+        Is this line only a spinner frame, a progress bar or blank?
+    .EXAMPLE
+        Test-JbProgressFrame '  - '                        # True
+        Test-JbProgressFrame 'Successfully installed'      # False
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([AllowEmptyString()][string]$Line)
+    $Line -match $JbProgressFrame
+}
+
+function Invoke-JbWinget {
+    <#
+    .SYNOPSIS
+        Run winget with Arguments, relaying its output to the host without
+        the spinner and progress redraws. $LASTEXITCODE is winget's.
+    .DESCRIPTION
+        Every winget call whose output is shown goes through here, so none
+        prints a spinner frame per line. Arguments is an array, not the
+        remaining arguments: '--id' would otherwise bind as a parameter.
+    .EXAMPLE
+        Invoke-JbWinget -Winget winget -Arguments install, --id, Git.Git
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSAvoidUsingWriteHost', '',
+        Justification = 'console output by design; Write-Host keeps it capturable')]
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Winget,
+        [Parameter(Mandatory)][string[]]$Arguments
+    )
+    # Write-Host, not Out-Host: the same console output, through the
+    # information stream, so a test can capture what was shown.
+    & $Winget @Arguments | ForEach-Object {
+        $l = "$_"
+        if (-not (Test-JbProgressFrame $l)) { Write-Host $l }
+    }
+}
+
 function Install-JbWingetFromStore {
     <#
     .SYNOPSIS

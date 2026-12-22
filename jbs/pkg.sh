@@ -123,11 +123,12 @@ _vs_installer_dir() {
 	_local_path "${_raw}\\Microsoft Visual Studio\\Installer"
 }
 
-# _vswhere DIR ARGS... -- the first installationPath vswhere prints for
-# ARGS over every product, or nothing. No vswhere is no instance.
+# _vswhere DIR PRODUCT ARGS... -- the first installationPath vswhere prints
+# for ARGS over instances of PRODUCT (a vswhere product id, or '*' for any),
+# or nothing. No vswhere is no instance.
 _vswhere() {
-	local _dir="$1" _l
-	shift
+	local _dir="$1" _product="$2" _l
+	shift 2
 	[ -f "${_dir}/vswhere.exe" ] || return 0
 	while IFS= read -r _l; do
 		_l="${_l%$'\r'}"
@@ -135,8 +136,62 @@ _vswhere() {
 			printf '%s\n' "${_l}"
 			return 0
 		fi
-	done < <("${_dir}/vswhere.exe" -products '*' "$@" \
+	done < <("${_dir}/vswhere.exe" -products "${_product}" "$@" \
 		-property installationPath 2>/dev/null || true)
+}
+
+# The Visual Studio editions a winget id can install, by the name both winget
+# and vswhere give them: winget's Microsoft.VisualStudio[.<year>].<E>
+# installs vswhere's Microsoft.VisualStudio.Product.<E>. Held equal to
+# pkg.ps1's $JbVsEdition by test/install-deps.Tests.ps1.
+_JB_VS_EDITIONS=(BuildTools Community Professional Enterprise)
+
+# _vs_product ID -- the vswhere product id winget id ID installs, or return
+# 1 when ID is not a Visual Studio edition. A vs_requires table belongs to
+# one package, so its probe and its modify look at that product only: asked
+# of every product, a newer Enterprise holding the component answered for a
+# Build Tools table that lacked it, and nothing was installed (#34). The
+# year is optional: winget spells the current release without one.
+_vs_product() {
+	local _alt
+	_alt="$(
+		IFS='|'
+		printf '%s' "${_JB_VS_EDITIONS[*]}"
+	)"
+	[[ $1 =~ ^Microsoft\.VisualStudio\.([0-9]{4}\.)?(${_alt})$ ]] || return 1
+	printf 'Microsoft.VisualStudio.Product.%s\n' "${BASH_REMATCH[2]}"
+}
+
+# The architecture names a bootstrap.toml may use: `arch = [...]` on a winget
+# package table and the vs_requires_<arch> lists (#31). Held equal to
+# pkg.ps1's $JbArch by test/install-deps.Tests.ps1.
+_JB_ARCHES=(x64 arm64)
+
+# _jb_arch_name NAME -- NAME as _JB_ARCHES spells it: amd64 and x86_64 are
+# x64, aarch64 is arm64, in any case. Any other is printed lowercased, so a
+# host this does not know matches nothing.
+_jb_arch_name() {
+	local _n
+	_n="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+	case "${_n}" in
+	amd64 | x86_64 | x64) echo x64 ;;
+	aarch64 | arm64) echo arm64 ;;
+	*) printf '%s\n' "${_n}" ;;
+	esac
+}
+
+# _win_host_arch -- the architecture of the Windows this drives, x64 or
+# arm64. From the OS, not a process: under WSL the kernel runs on the
+# machine's own architecture (WSL emulates no other), so the kernel's
+# `uname -m` is the machine's, with no PowerShell round trip -- unlike
+# PROCESSOR_ARCHITECTURE in an emulated x64 process's environment.
+# JRX_HOST_ARCH overrides, for a test.
+_win_host_arch() {
+	if [ -n "${JRX_HOST_ARCH:-}" ]; then
+		_jb_arch_name "${JRX_HOST_ARCH}"
+		return 0
+	fi
+	_jb_arch_name "$(uname -m)"
 }
 
 # ---------------------------------------------------------------------------

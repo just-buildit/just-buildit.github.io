@@ -157,6 +157,12 @@ function Install-JbWinget {
         Never touches a machine that has winget. JRX_WINGET set at all (even
         to empty, "pretend there is none") means a test is steering, so the
         real installer is not run unless the test passes its own -Installer.
+
+        Says which winget it chose, on the information stream, in one line:
+        `winget: found at <path>`, or, when it had to install it,
+        `winget: not on PATH; installed App Installer; using <path>`. A
+        hosted runner with no winget otherwise went on to install through
+        one with no word of where it came from (#37).
     .PARAMETER Installer
         What puts winget on the machine. Defaults to
         Install-JbWingetFromStore; a test passes a stub.
@@ -167,7 +173,10 @@ function Install-JbWinget {
     [OutputType([string])]
     param([scriptblock]$Installer)
     $have = Get-JbWinget
-    if ($have) { return $have }
+    if ($have) {
+        Write-Information "winget: found at $have"
+        return $have
+    }
     if (-not $Installer) {
         if ((Test-Path Env:JRX_WINGET) -or (Test-Path Env:JB_WINGET)) { return } # jb-compat
         $Installer = { Install-JbWingetFromStore }
@@ -177,12 +186,15 @@ function Install-JbWinget {
         return
     }
     $now = Get-JbWinget
-    if ($now) { return $now }
     # A fresh registration is an app-execution alias that this process's PATH
     # may predate.
-    if ($env:LOCALAPPDATA) {
+    if (-not $now -and $env:LOCALAPPDATA) {
         $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
-        if (Test-Path -LiteralPath $alias -PathType Leaf) { return $alias }
+        if (Test-Path -LiteralPath $alias -PathType Leaf) { $now = $alias }
+    }
+    if ($now) {
+        Write-Information "winget: not on PATH; installed App Installer; using $now"
+        return $now
     }
 }
 
@@ -252,32 +264,149 @@ function Get-JbVswhere {
     if (Test-Path -LiteralPath $p -PathType Leaf) { $p }
 }
 
-function Get-JbVsInstance {
+# The Visual Studio editions a winget id can install, by the name both
+# winget and vswhere give them: winget's Microsoft.VisualStudio[.<year>].<E>
+# installs vswhere's Microsoft.VisualStudio.Product.<E>. Held equal to
+# pkg.sh's _JB_VS_EDITIONS by test/install-deps.Tests.ps1.
+$JbVsEdition = @('BuildTools', 'Community', 'Professional', 'Enterprise')
+
+function Get-JbVsProduct {
     <#
     .SYNOPSIS
-        The installation path of a Visual Studio instance that has every
-        required workload or component id, or nothing.
+        The Visual Studio product id (vswhere -products) that a winget id
+        installs, or nothing when the id is not a Visual Studio edition.
     .DESCRIPTION
-        With no -Require, any instance with the C++ tools qualifies: the
-        installer SHELL (Microsoft.VisualStudio.BuildTools) alone is an
-        instance, and that is what makes the bare-id probe wrong for it
-        (see install-deps.ps1). `-requires` takes a workload and a
-        component id alike.
+        A vs_requires table belongs to one winget package, so its probe and
+        its modify must look at an instance of THAT product. Asked of every
+        product (`-products *`), a newer Enterprise holding the component
+        answered for a Build Tools table that lacked it: the run said
+        "already installed" and installed nothing (#34). The year is
+        optional because winget names both spellings
+        (Microsoft.VisualStudio.2022.BuildTools and, for the current
+        release, Microsoft.VisualStudio.BuildTools); it does not narrow the
+        product, which vswhere names without one. Case-sensitive, like
+        pkg.sh's _vs_product.
     .EXAMPLE
-        Get-JbVsInstance -Require Microsoft.VisualStudio.Workload.VCTools
+        Get-JbVsProduct Microsoft.VisualStudio.2022.BuildTools
+        # Microsoft.VisualStudio.Product.BuildTools
     #>
     [CmdletBinding()]
     [OutputType([string])]
-    param([string[]]$Require = @())
+    param([Parameter(Mandatory)][string]$Id)
+    $alt = $JbVsEdition -join '|'
+    if ($Id -cmatch "^Microsoft\.VisualStudio\.(?:[0-9]{4}\.)?($alt)$") {
+        "Microsoft.VisualStudio.Product.$($Matches[1])"
+    }
+}
+
+function Get-JbVsInstance {
+    <#
+    .SYNOPSIS
+        The installation path of an instance of Visual Studio product
+        Product that has every required workload or component id, or
+        nothing.
+    .DESCRIPTION
+        Only an instance of Product counts (see Get-JbVsProduct): another
+        edition holding the ids is not the package the table names. With no
+        -Require any instance of the product qualifies: the installer SHELL
+        alone is one, which is what the modify step needs to find.
+        `-requires` takes a workload and a component id alike.
+    .EXAMPLE
+        Get-JbVsInstance -Product Microsoft.VisualStudio.Product.BuildTools `
+            -Require Microsoft.VisualStudio.Workload.VCTools
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$Product,
+        [string[]]$Require = @()
+    )
     $vswhere = Get-JbVswhere
     if (-not $vswhere) { return }
-    $a = @('-latest', '-products', '*')
+    $a = @('-latest', '-products', $Product)
     if ($Require.Count -gt 0) { $a += '-requires'; $a += $Require }
     $a += @('-property', 'installationPath')
     $out = & $vswhere @a 2>$null
     if ($LASTEXITCODE -ne 0) { return }
     # vswhere prints one path per line; -latest leaves at most one.
     $out | Where-Object { $_ } | Select-Object -First 1
+}
+
+# The architecture names a bootstrap.toml may use: `arch = [...]` on a
+# winget package table and the vs_requires_<arch> lists. Held equal to
+# pkg.sh's _JB_ARCHES by test/install-deps.Tests.ps1.
+$JbArch = @('x64', 'arm64')
+
+function Assert-JbArch {
+    <#
+    .SYNOPSIS
+        Throw unless every Name is one $JbArch knows. A misspelled name
+        would otherwise match no host, and what it scopes would be skipped
+        everywhere without a word.
+    .PARAMETER Table
+        The TOML table the names came from, for the message.
+    .PARAMETER Key
+        The key they came from, for the message.
+    .EXAMPLE
+        Assert-JbArch -Table 'dev.winget."X"' -Key arch -Name arm64
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Table,
+        [Parameter(Mandatory)][string]$Key,
+        [AllowEmptyString()][string[]]$Name = @()
+    )
+    foreach ($n in $Name) {
+        if ($n -cnotin $JbArch) {
+            throw "[$Table] $Key`: unknown architecture '$n' (known: $($JbArch -join ', '))"
+        }
+    }
+}
+
+function ConvertTo-JbArch {
+    <#
+    .SYNOPSIS
+        An architecture as the OS spells it, in the name $JbArch uses:
+        AMD64 and x86_64 are x64, ARM64 and aarch64 are arm64. Any other
+        is returned lowercased, so a host it does not know matches nothing.
+    .EXAMPLE
+        ConvertTo-JbArch AMD64   # x64
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Name)
+    switch -regex ($Name.ToLowerInvariant()) {
+        '^(amd64|x86_64|x64)$' { return 'x64' }
+        '^(arm64|aarch64)$' { return 'arm64' }
+        default { return $_ }
+    }
+}
+
+function Get-JbHostArch {
+    <#
+    .SYNOPSIS
+        This machine's architecture, x64 or arm64, as the OS reports it,
+        never as this process sees it.
+    .DESCRIPTION
+        An x64 PowerShell running under emulation on Windows on Arm sees
+        PROCESSOR_ARCHITECTURE=AMD64 in its own environment, and would
+        install x64-only tools on an ARM64 machine. The MACHINE environment
+        (HKLM\...\Session Manager\Environment) holds the real one. Off
+        Windows, where there is no machine environment, the runtime's
+        OSArchitecture answers. JRX_HOST_ARCH overrides, for a test.
+    .PARAMETER Machine
+        The machine environment's PROCESSOR_ARCHITECTURE. Read from Windows
+        by default; a test passes one.
+    .EXAMPLE
+        Get-JbHostArch   # arm64 on Windows on Arm, from any PowerShell
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([string]$Machine = [Environment]::GetEnvironmentVariable(
+            'PROCESSOR_ARCHITECTURE', [EnvironmentVariableTarget]::Machine))
+    if ($env:JRX_HOST_ARCH) { return ConvertTo-JbArch $env:JRX_HOST_ARCH }
+    if ($Machine) { return ConvertTo-JbArch $Machine }
+    ConvertTo-JbArch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
 }
 
 # The ONE elevation check. Test-JbElevated runs it in this process, and

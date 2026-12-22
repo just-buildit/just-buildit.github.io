@@ -319,7 +319,7 @@ $WslAdapterPattern = 'vEthernet (WSL*'
 
 # Hyper-V's vmswitch logs event 9, "Switch ... successfully initialized", to
 # the System log each time WSL creates its switch: on the first WSL start
-# after a boot, not at the boot itself (zen-x2elite-x, 2026-10-20: boot
+# after a boot, not at the boot itself (a Windows test machine, 2026-10-20: boot
 # 19:24, WSL's switch 20:41). The adapter, with its new GUID, follows within
 # a second. Not narrowed to WSL's switch by name: the name differs across
 # WSL releases ("WSL", "WSL (Hyper-V firewall)"), event XPath has no prefix
@@ -575,7 +575,7 @@ function Register-WslKeepAliveTask {
 
         The task runs AS THE USER, because a distro belongs to the user who
         registered it: SYSTEM sees none. S4U runs it with nobody logged on
-        (measured on zen-x2elite-x, 2026-11-07: an S4U task's wsl.exe ran
+        (measured on a Windows test machine, 2026-11-07: an S4U task's wsl.exe ran
         in the user's distro). Triggers: startup, the user's logon, and
         every $KeepAliveEvery; IgnoreNew makes a repeat a no-op while the
         client lives, so one that died is restarted within that interval.
@@ -603,7 +603,7 @@ function Register-WslKeepAliveTask {
 
 # The servicing stack's own "waiting on a reboot" keys. Add-WindowsCapability
 # is a servicing (CBS) operation, and with either present it fails with a raw
-# 0x800f0950 (measured on zen-x2elite-x, 2026-10-30: RebootPending set by a
+# 0x800f0950 (measured on a Windows test machine, 2026-10-30: RebootPending set by a
 # VS Build Tools modify that exited 3010). Deliberately not counted:
 #   - WindowsUpdate\Auto Update\RebootRequired, Windows Update's own flag.
 #     When what it waits on is servicing, CBS sets RebootPending too and
@@ -636,7 +636,7 @@ function Sync-SshdDefaultShell {
         A re-run changes nothing: when DefaultShell already names Shell the
         registry is not opened for writing at all. That matters because the
         write can be refused even from an elevated shell ("Requested
-        registry access is not allowed", measured on omni-x7358h with the
+        registry access is not allowed", measured on a Windows test machine with the
         key's ACL granting Administrators FullControl), and a refusal here
         used to abort the step before the firewall rule and the service.
         A refusal is now a warning: sshd still starts, with the login shell
@@ -714,7 +714,7 @@ function Install-SshdCapability {
         InstallPending counts as installed: sshd runs, and Windows finishes
         the servicing at the next reboot. Treated as missing, every re-run
         -- routine now that re-runs come over ssh -- repeated the slow
-        Add-WindowsCapability for nothing (measured on zen-ai445,
+        Add-WindowsCapability for nothing (measured on a Windows test machine,
         2026-09-28).
 
         The pending-reboot check runs only when the capability needs
@@ -1043,9 +1043,9 @@ if (-not (Test-Path -LiteralPath $pwsh) -and $PwshVersion) {
     # winget first: it is how everything else on these boxes is installed
     # (install-deps' winget section), and over an admin ssh session -- how
     # setup-system runs this once sshd exists -- it installs machine-wide
-    # with no prompt (measured on yoga-x2p, 2026-09-28).
+    # with no prompt (measured on a WSL test machine, 2026-09-28).
     # Captured: an uncaptured return value is printed, and the first real
-    # run (swiftgo-ultra7) showed a bare `False` line in the log.
+    # run (a Windows test machine) showed a bare `False` line in the log.
     $null = Install-WithWinget -Id 'Microsoft.PowerShell' -Version $PwshVersion
 }
 if (-not (Test-Path -LiteralPath $pwsh)) {

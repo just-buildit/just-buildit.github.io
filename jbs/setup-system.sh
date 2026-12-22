@@ -1660,7 +1660,7 @@ _ssh_github_check() {
 # variable, not printed: the step's own messages go to stdout.
 #
 # A Mac with no HostName set takes its hostname from the network: one read
-# `mac-mini.lan` during setup and `Matthews-Mac-mini.local` hours later. The
+# `mac-mini.lan` during setup and `My-Mac-mini.local` hours later. The
 # box key is named after it, and ssh's %l (sync-ssh-hosts.sh's
 # `IdentityFile ~/.ssh/%l`) expands to it, so the key stopped matching.
 # Both read HostName once it is set, so it is set to LocalHostName -- the
@@ -1845,7 +1845,7 @@ step_ssh() {
 
 	# On WSL, one key per BOX, not per distro. Distros do not share a
 	# filesystem, so each one used to generate its own key under the same
-	# name and comment -- three different `matt@swiftgo-ultra7` keys on one
+	# name and comment -- three different `user@laptop` keys on one
 	# machine, indistinguishable on GitHub (2026-10-03). The Windows profile
 	# is the one place every distro on the box can read, and where the box
 	# key already lives once ssh-to-windows has published it, so it is
@@ -2256,7 +2256,7 @@ _sshd_server() {
 		# The script is named by the far end's own $env:TEMP -- the same
 		# user, so the same directory -- rather than a Windows path spliced
 		# into the command. The session survives the sshd restart the script
-		# ends with (measured on yoga-x2p).
+		# ends with (measured on a WSL test machine).
 		local rc=0
 		# WIN_SSH_OPTS comes from windows.sh; ps_args expands HERE on purpose
 		# (it was checked above to hold no quote). Teed to log.txt, errors

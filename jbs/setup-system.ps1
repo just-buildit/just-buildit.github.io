@@ -193,9 +193,9 @@ vs_requires = ["Microsoft.VisualStudio.Workload.VCTools", "Microsoft.VisualStudi
 '@
 
 # The winget id the deps step installs when no working Python answers:
-# python.org's installer, the one the Sparks run. It ships python.exe but no
+# python.org's installer, the one the ARM64 test machines run. It ships python.exe but no
 # python3.exe; Install-JbPython3 adds that (it was added by hand on
-# omni-spark, 2026-12-19, before this did it).
+# one of them, 2026-12-19, before this did it).
 $PythonWingetId = 'Python.Python.3.14'
 
 $script:Results = New-Object System.Collections.Generic.List[string]

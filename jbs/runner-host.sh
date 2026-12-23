@@ -70,6 +70,11 @@ HOST_TAG="${JRX_RUNNER_HOST_TAG:-${JB_RUNNER_HOST_TAG:-$(hostname -s | tr '[:upp
 # the first one's live VM as stale, and `image` renames the image under a
 # clone in progress.
 LOCK_DIR="${JRX_RUNNER_LOCK:-${JB_RUNNER_LOCK:-${HOME}/.local/state/jb-runner.lock}}"
+# The name of a `just-runit secret` holding this account's login keychain
+# password, or empty to leave the keychain alone. A VM needs that keychain
+# unlocked, and after a restart nobody has logged in to unlock it.
+KEYCHAIN_SECRET="${JRX_RUNNER_KEYCHAIN_SECRET:-}"
+KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 DAEMON_LABEL="io.github.just-buildit.runner-host"
 DAEMON_PLIST="${JRX_RUNNER_PLIST:-${JB_RUNNER_PLIST:-/Library/LaunchDaemons/${DAEMON_LABEL}.plist}}"
@@ -132,6 +137,10 @@ read -r -d '' HELP <<-'EOF' || true
 	  JRX_RUNNER_LABELS      runner labels [self-hosted,macOS,ARM64]; one
 	                        shaped like a GitHub-hosted image (ubuntu-*,
 	                        macos-*, windows-*) is refused
+	  JRX_RUNNER_KEYCHAIN_SECRET  a `just-runit secret` holding the login
+	                        keychain's password: unlock it before each boot,
+	                        so VMs start after a restart with nobody logged
+	                        in [none: the keychain is left alone]
 
 	  install writes these, as given, into the LaunchDaemon. Each token file
 	  must be mode 600 or 400 and owned by the user that runs this.
@@ -475,6 +484,53 @@ _vm_delete() {
 	"${TART}" delete "$1" >/dev/null 2>&1 || true
 }
 
+_keychain_unlocked() { security show-keychain-info "${KEYCHAIN}" >/dev/null 2>&1; }
+
+# Unlock the login keychain with KEYCHAIN_SECRET, if one is named and it is
+# locked. The password goes from just-runit to `security -i`, which reads
+# commands on stdin, through pipes only: never an argument ps can see, nor a
+# variable a trace could print. Inside its double quotes `security` takes a
+# backslash as an escape, so those two characters are escaped. Newlines go,
+# as `just-runit secret run` drops them, so no value can add a command.
+#
+# What the keychain says afterwards decides, not the pipe's status. On
+# failure KEYCHAIN_ERROR says why; just-runit's errors never hold a value.
+KEYCHAIN_ERROR=""
+_keychain_unlock() {
+	local err="${LOCK_DIR}/keychain.${RANDOM}"
+	KEYCHAIN_ERROR=""
+	[[ -n ${KEYCHAIN_SECRET} ]] || return 0
+	! _keychain_unlocked || return 0
+	{
+		printf 'unlock-keychain -p "'
+		just-runit secret get "${KEYCHAIN_SECRET}" 2>"${err}" |
+			LC_ALL=C sed 's/[\\"]/\\&/g' | tr -d '\n'
+		printf '" "%s"\n' "${KEYCHAIN}"
+	} | security -i >/dev/null 2>&1 || :
+	if _keychain_unlocked; then
+		_log "unlocked the login keychain with secret ${KEYCHAIN_SECRET}"
+	else
+		KEYCHAIN_ERROR="could not unlock the login keychain with secret ${KEYCHAIN_SECRET}"
+		if [[ -s ${err} ]]; then
+			KEYCHAIN_ERROR+=": $(_boot_output "${err}")"
+		else
+			KEYCHAIN_ERROR+=": the password was refused; store it again with: just-runit secret set ${KEYCHAIN_SECRET}"
+		fi
+	fi
+	rm -f "${err}"
+	[[ -z ${KEYCHAIN_ERROR} ]]
+}
+
+# A secret that is named but cannot be read is an error at `install`, not a
+# line in the log after the next restart.
+_need_keychain_secret() {
+	[[ -n ${KEYCHAIN_SECRET} ]] || return 0
+	command -v just-runit >/dev/null 2>&1 ||
+		_die "JRX_RUNNER_KEYCHAIN_SECRET needs just-runit on PATH"
+	just-runit secret get "${KEYCHAIN_SECRET}" >/dev/null ||
+		_die "cannot read secret ${KEYCHAIN_SECRET}; store it with: just-runit secret set ${KEYCHAIN_SECRET}"
+}
+
 # Boot headless and wait for the guest agent, which `tart exec` needs. The
 # Cirrus Labs images ship the agent; a vanilla image does not.
 #
@@ -486,6 +542,10 @@ BOOT_ERROR=""
 _vm_boot() { # NAME
 	local out="${LOCK_DIR}/boot.$1" pid waited=0 rc=0
 	BOOT_ERROR=""
+	if ! _keychain_unlock; then
+		BOOT_ERROR="${KEYCHAIN_ERROR}"
+		return 1
+	fi
 	PATH="$(dirname "${SOFTNET}"):${PATH}" \
 		"${TART}" run --no-graphics --net-softnet-block="${NET_BLOCK}" "$1" >"${out}" 2>&1 &
 	pid=$!
@@ -509,7 +569,7 @@ _vm_boot() { # NAME
 	# only "security error", every time, until then.
 	case "${BOOT_ERROR}" in
 	*'host key'* | *HostKey* | *'generate keypair'* | *'Interaction is not allowed'*)
-		BOOT_ERROR+=$'\n'"The login keychain looks locked. Log in at this Mac's screen, or by Screen Sharing, and stay logged in; automatic login does that after every restart. See docs/runner-host.md."
+		BOOT_ERROR+=$'\n'"The login keychain looks locked. Log in at this Mac's screen, or by Screen Sharing, and stay logged in; or set JRX_RUNNER_KEYCHAIN_SECRET to have it unlocked after every restart. See docs/runner-host.md."
 		;;
 	*) ;;
 	esac
@@ -765,7 +825,7 @@ _plist_env() {
 	local k v
 	for k in ORG TOKEN_FILE BASE IMAGE RUNNER_VERSION RUNNER_SHA256 CPU MEMORY \
 		BREW LABELS PREFIX API BOOT_TIMEOUT TART HOST_TAG LOCK_DIR NET_BLOCK \
-		SOFTNET VMS ORGS; do
+		SOFTNET VMS ORGS KEYCHAIN_SECRET; do
 		v="$(_xml "${!k}")"
 		case "${k}" in
 		RUNNER_VERSION) k=VERSION ;;
@@ -817,6 +877,7 @@ cmd_install() {
 	_need_macos
 	_need_tart
 	_need_tokens
+	_need_keychain_secret
 	local tmp
 	tmp="$(mktemp)"
 	_plist >"${tmp}"

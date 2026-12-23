@@ -867,6 +867,18 @@ _plist() {
 	EOF
 }
 
+# bootout returns before the daemon has gone: a running one first deletes its
+# VMs. launchd refuses to bootstrap a label it still holds, with nothing but
+# "Bootstrap failed: 5: Input/output error", which left no daemon at all.
+_wait_unloaded() {
+	local i
+	for ((i = 0; i < 60; i++)); do
+		launchctl print "system/${DAEMON_LABEL}" >/dev/null 2>&1 || return 0
+		sleep 1
+	done
+	_die "the old ${DAEMON_LABEL} is still stopping after 60s; run install again"
+}
+
 cmd_install() {
 	# Under sudo, `id -un` is root and the daemon would run jobs as root.
 	# JRX_RUNNER_EUID stands in for EUID in the tests, which cannot be root.
@@ -885,6 +897,7 @@ cmd_install() {
 	_run mkdir -p "${INSTALL_DIR}" "$(dirname "${LOG_FILE}")"
 	_run install -m 755 "${_SCRIPT_PATH}" "${INSTALL_DIR}/runner-host.sh"
 	_run sudo launchctl bootout "system/${DAEMON_LABEL}" 2>/dev/null || true
+	[[ ${DRY_RUN} -eq 1 ]] || _wait_unloaded
 	_run sudo install -m 644 -o root -g wheel "${tmp}" "${DAEMON_PLIST}"
 	_run sudo launchctl bootstrap system "${DAEMON_PLIST}"
 	rm -f "${tmp}"

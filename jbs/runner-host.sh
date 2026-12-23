@@ -477,15 +477,52 @@ _vm_delete() {
 
 # Boot headless and wait for the guest agent, which `tart exec` needs. The
 # Cirrus Labs images ship the agent; a vanilla image does not.
+#
+# On failure, BOOT_ERROR says why. `tart run` lives as long as its VM, so one
+# that has exited will never answer: that ends the wait at once, with what
+# tart printed. Its output is kept beside the lock, which every caller holds
+# and which goes when this script exits.
+BOOT_ERROR=""
 _vm_boot() { # NAME
+	local out="${LOCK_DIR}/boot.$1" pid waited=0 rc=0
+	BOOT_ERROR=""
 	PATH="$(dirname "${SOFTNET}"):${PATH}" \
-		"${TART}" run --no-graphics --net-softnet-block="${NET_BLOCK}" "$1" >/dev/null 2>&1 &
-	local waited=0
+		"${TART}" run --no-graphics --net-softnet-block="${NET_BLOCK}" "$1" >"${out}" 2>&1 &
+	pid=$!
 	until "${TART}" exec "$1" /usr/bin/true >/dev/null 2>&1; do
-		((waited < BOOT_TIMEOUT)) || return 1
+		if ! kill -0 "${pid}" 2>/dev/null; then
+			wait "${pid}" || rc=$?
+			BOOT_ERROR="tart run exited ${rc}: $(_boot_output "${out}")"
+			break
+		fi
+		if ((waited >= BOOT_TIMEOUT)); then
+			BOOT_ERROR="no answer within ${BOOT_TIMEOUT}s: $(_boot_output "${out}")"
+			break
+		fi
 		sleep 5
 		waited=$((waited + 5))
 	done
+	rm -f "${out}"
+	[[ -n ${BOOT_ERROR} ]] || return 0
+	# macOS 15 and later give a VM its key from the login keychain, which is
+	# locked from a restart until someone logs in at the screen. Tart says
+	# only "security error", every time, until then.
+	case "${BOOT_ERROR}" in
+	*'host key'* | *HostKey* | *'generate keypair'* | *'Interaction is not allowed'*)
+		BOOT_ERROR+=$'\n'"The login keychain looks locked. Log in at this Mac's screen, or by Screen Sharing, and stay logged in; automatic login does that after every restart. See docs/runner-host.md."
+		;;
+	*) ;;
+	esac
+	return 1
+}
+
+# What tart printed, as one line short enough for the log.
+_boot_output() { # FILE
+	local text
+	text="$(tr -s '[:space:][:cntrl:]' ' ' <"$1" 2>/dev/null || true)"
+	text="${text% }"
+	[[ -n ${text} ]] || text='tart printed nothing'
+	printf '%s\n' "${text:0:600}"
 }
 
 # ── Commands ────────────────────────────────────────────────────────────────
@@ -510,7 +547,7 @@ cmd_image() {
 	"${TART}" set "${build}" --cpu "${CPU}" --memory "${MEMORY}"
 	_vm_boot "${build}" || {
 		_vm_delete "${build}"
-		_die "${build} did not come up within ${BOOT_TIMEOUT}s"
+		_die "${build} did not come up: ${BOOT_ERROR}"
 	}
 	# Positional arguments, not interpolation into the script text, so no
 	# value can change what the guest runs.
@@ -571,7 +608,7 @@ _one_job() { # SLOT
 		return 1
 	}
 	if ! _vm_boot "${vm}"; then
-		_log "${vm} did not come up within ${BOOT_TIMEOUT}s"
+		_log "${vm} did not come up: ${BOOT_ERROR}"
 		_cleanup
 		return 1
 	fi

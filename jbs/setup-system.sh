@@ -400,9 +400,24 @@ _curl_tls_init() {
 	fi
 }
 
+# _asset_stale NAME -- is the sibling NAME an out-of-date download?
+#
+# jrx refetches this script and the libraries on its list as their hour in
+# the cache runs out, and writes a .meta beside each. A file _asset itself
+# put there has no .meta, so nothing refreshed it: a box kept the
+# windows-sshd.ps1 of its first run, and every later run said "ok" without
+# the scheduled tasks added since. So, in jrx's cache (this script has a
+# .meta), a file without one that is older than this script is fetched again.
+# A checkout has no .meta files, and is never touched.
+_asset_stale() {
+	local file="${_SCRIPT_DIR}/$1"
+	[[ -e "${_SCRIPT_DIR}/setup-system.meta" && ! -e "${file%.*}.meta" ]] &&
+		[[ ${file} -ot "${_SCRIPT_DIR}/setup-system.sh" ]]
+}
+
 _asset() {
 	local name="$1" dest
-	if [[ -r "${_SCRIPT_DIR}/${name}" ]]; then
+	if [[ -r "${_SCRIPT_DIR}/${name}" ]] && ! _asset_stale "${name}"; then
 		printf '%s\n' "${_SCRIPT_DIR}/${name}"
 		return 0
 	fi

@@ -85,6 +85,28 @@ entry verbatim, starting with `- `.
     `make changelog-version-check VERSION=x.y.z`.
 - CI must pass the PR's base as `CHANGELOG_BASE`, with `fetch-depth: 0`.
 
+### A dnf base in `CI_IMAGE_BASES` (`almalinux:8`)
+
+For a CI leg that stands in for a user's machine, so it needs no distro mirror
+at test time. The image is the stock distro plus one `bootstrap.toml` group,
+built for amd64 and arm64 from `docker/dnf.Dockerfile`. It has no git, no extra
+user and no `docker/ci-extra.sh`.
+
+```make
+CI_IMAGE_BASES       = ubuntu:24.04 almalinux:8
+CI_IMAGE_BASE_GROUPS = almalinux:8=pkg-smoke
+CI_IMAGE_BASE_SMOKE  = almalinux:8=pkg-smoke-image
+```
+
+- Name its group in `CI_IMAGE_BASE_GROUPS` (`[pkg-smoke.dnf]` here). Without
+    that it installs `CI_IMAGE_GROUPS`, the full toolchain.
+- `CI_IMAGE_BASE_SMOKE` is required: a make target of yours, run on the host
+    with `IMAGE=<ref>` before the image is pushed.
+- The pin is `CI_IMAGE_ALMALINUX_8`, with the same three lines beside it as an
+    Ubuntu base. Adding it moves no Ubuntu line, so only the new base is built.
+- dnf reads live mirrors, with no snapshot. The digest holds the packages, and
+    the weekly run repins when the fingerprint (`rpm -qa`) moves.
+
 ### Packager image (`HAS_PACKAGER_IMAGE = 1`, needs `HAS_CI_IMAGE`)
 
 A distro package build (rpm, from a `manylinux_2_28` base, so the glibc 2.28

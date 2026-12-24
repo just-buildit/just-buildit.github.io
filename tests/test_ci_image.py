@@ -1551,12 +1551,210 @@ class TestTheRecipes(unittest.TestCase):
             h = self.workflow(f"python3 scripts/ci-image.py source-hash {base}")
             self.assertEqual(h.stdout.strip(), pin[f"CI_IMAGE_SOURCE_HASH_{k}"])
 
+class TestADnfBase(_Tree):
+    """A dnf base (almalinux:8) beside the Ubuntu ones: its own Dockerfile,
+    groups, key and smoke, no apt snapshot, and no Ubuntu line moved."""
+
+    DNF = "almalinux:8"
+    KEY = "ALMALINUX_8"
+    ALL = f"{BASES} {DNF}"
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / "docker" / "dnf.Dockerfile").write_text("FROM y\n")
+        (self.root / "docker" / "ci-extra.sh").write_text("true\n")
+        self._boot("gcc")
+        self.env_extra = {
+            "CI_IMAGE_BASES": self.ALL,
+            "CI_IMAGE_BASE_GROUPS": f"{self.DNF}=smoke",
+            "CI_IMAGE_BASE_SMOKE": f"{self.DNF}=image-smoke",
+        }
+
+    def _boot(self, pkg: str, dev: str = "a") -> None:
+        (self.root / "bootstrap.toml").write_text(
+            f'[dev.apt]\npackages = ["{dev}"]\n'
+            f'[smoke.dnf]\npackages = ["{pkg}"]\n'
+        )
+
+    def _out(self, *args: str, stdin: str = "") -> str:
+        r = self.run_script(*args, stdin=stdin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def _hashes(self) -> "dict[str, str]":
+        return {b: self._out("source-hash", b) for b in self.ALL.split()}
+
+    def _pin(self) -> "dict[str, str]":
+        h = self._hashes()
+        return {
+            **GOOD,
+            "CI_IMAGE_SOURCE_HASH_2404": h["ubuntu:24.04"],
+            "CI_IMAGE_SOURCE_HASH_2204": h["ubuntu:22.04"],
+            f"CI_BASE_{self.KEY}": f"almalinux:8@{D}",
+            f"CI_IMAGE_{self.KEY}": f"ghcr.io/o/r-ci@{D}",
+            f"CI_IMAGE_FINGERPRINT_{self.KEY}": "f" * 64,
+            f"CI_IMAGE_SOURCE_HASH_{self.KEY}": h[self.DNF],
+        }
+
+    def _lines(self, values: "dict[str, str]") -> str:
+        return "".join(f"{k}={v}\n" for k, v in values.items())
+
+    def test_adding_it_moves_no_ubuntu_hash(self):
+        """Sabotage: hash DNF_DOCKERFILE into every base, and this is red."""
+        with_it = self._hashes()
+        self.env_extra = {}
+        (self.root / "docker" / "dnf.Dockerfile").unlink()
+        (self.root / "bootstrap.toml").write_text(
+            '[dev.apt]\npackages = ["a"]\n'
+        )
+        for base in BASES.split():
+            self.assertEqual(self._out("source-hash", base), with_it[base])
+
+    def test_only_its_own_inputs_move_it(self):
+        before = self._hashes()
+
+        def moved() -> "list[str]":
+            now = self._hashes()
+            return [b for b in before if now[b] != before[b]]
+
+        self._boot("gcc-c++")
+        self.assertEqual(moved(), [self.DNF])
+        self._boot("gcc", dev="b")
+        self.assertEqual(moved(), BASES.split())
+        self._boot("gcc")
+        (self.root / "docker" / "dnf.Dockerfile").write_text("FROM z\n")
+        self.assertEqual(moved(), [self.DNF])
+        (self.root / "docker" / "dnf.Dockerfile").write_text("FROM y\n")
+        (self.root / "docker" / "ci-extra.sh").write_text("false\n")
+        self.assertEqual(moved(), BASES.split())
+
+    def test_its_key_names_the_distro_and_ubuntu_keys_stand(self):
+        self.assertEqual(self._out("key", self.DNF), self.KEY)
+        self.assertEqual(self._out("key", "rockylinux:8"), "ROCKYLINUX_8")
+        self.assertEqual(self._out("key", "ubuntu:24.04"), "2404")
+
+    def test_the_build_and_the_matrix_name_its_dockerfile(self):
+        self.assertEqual(
+            self._out("dockerfile", self.DNF), "docker/dnf.Dockerfile"
+        )
+        self.env_extra = {
+            **self.env_extra,
+            "GITHUB_SHA": "0123456789",
+            "CI_APT_SNAPSHOT": GOOD["CI_APT_SNAPSHOT"],
+        }
+        rows = json.loads(self._out("matrix", "--owing", self.ALL))["include"]
+        self.assertEqual(
+            {(r["key"], r["dockerfile"], r["groups"]) for r in rows},
+            {
+                ("2404", "docker/ci.Dockerfile", "dev"),
+                ("2204", "docker/ci.Dockerfile", "dev"),
+                (self.KEY, "docker/dnf.Dockerfile", "smoke"),
+            },
+        )
+
+    def test_a_first_build_owes_alone_and_picks_no_snapshot(self):
+        """Sabotage: drop snapshot_plan's is_dnf skip, and the override
+        appears."""
+        full = self._pin()
+        pin = {k: v for k, v in full.items() if self.KEY not in k}
+        (self.root / ".github" / "ci-images.env").write_text(self._lines(pin))
+        self.assertEqual(self._out("owing"), self.DNF)
+        spec = importlib.util.spec_from_file_location("ci_image_d", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with mock.patch.dict(os.environ, {"CI_IMAGE_BASES": self.ALL}):
+            plan = mod.snapshot_plan(pin, False, "20261212T120000Z")
+        self.assertEqual(plan, {"CI_APT_SNAPSHOT": GOOD["CI_APT_SNAPSHOT"]})
+
+    def test_the_pin_is_written_read_and_checked(self):
+        pin = self.root / ".github" / "ci-images.env"
+        self._out("write-pin", "--out", str(pin), stdin=self._lines(self._pin()))
+        self.assertIn(f"\nCI_IMAGE_{self.KEY}=ghcr.io/", pin.read_text())
+        self._out("check")
+        self._boot("clang")
+        self.assertNotEqual(self.run_script("check").returncode, 0)
+        self.assertEqual(self._out("owing"), self.DNF)
+
+    def test_an_apt_snapshot_for_it_is_refused(self):
+        bad = {**self._pin(), f"CI_APT_SNAPSHOT_{self.KEY}": "20261212T120000Z"}
+        r = self.run_script("write-pin", "--out", "x", stdin=self._lines(bad))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no listed base has key", r.stderr)
+
+    def test_without_a_smoke_it_is_refused(self):
+        """An image nothing smoked must not be pinned. Sabotage: drop
+        smoke_for's refusal, and both calls pass."""
+        pin = self.root / ".github" / "ci-images.env"
+        pin.write_text(self._lines(self._pin()))
+        self.assertEqual(self._out("smoke", self.DNF), "image-smoke")
+        self.assertEqual(self._out("smoke", "ubuntu:24.04"), "")
+        self.env_extra = {**self.env_extra, "CI_IMAGE_BASE_SMOKE": ""}
+        for args in (("smoke", self.DNF), ("check",)):
+            r = self.run_script(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("CI_IMAGE_BASE_SMOKE", r.stderr)
+
+    def test_make_smokes_it_with_its_own_target_on_the_host(self):
+        """`make ci-image-smoke BASE=` runs the named target with IMAGE, and
+        docker for a base with none. Sabotage: drop the dispatch, and docker
+        runs for both."""
+        shutil.copy(ROOT / "standard.mk", self.root)
+        (self.root / "scripts").mkdir()
+        shutil.copy(SCRIPT, self.root / "scripts")
+        (self.root / "bin").mkdir()
+        docker = self.root / "bin" / "docker"
+        docker.write_text("#!/bin/sh\necho DOCKER \"$@\"\n")
+        docker.chmod(0o755)
+        (self.root / "Makefile").write_text(
+            "TEST_CMD = true\nTEST_FAST_CMD = true\nCLEAN_PATHS = d/\n"
+            "HAS_CI_IMAGE = 1\nCI_IMAGE_REPO = ghcr.io/o/r-ci\n"
+            f"CI_IMAGE_BASES = {self.ALL}\n"
+            f"CI_IMAGE_BASE_GROUPS = {self.DNF}=smoke\n"
+            f"CI_IMAGE_BASE_SMOKE = {self.DNF}=image-smoke\n"
+            "include standard.mk\n"
+            "image-smoke:\n\t@echo OWN $(IMAGE)\n"
+        )
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MAKE", "MFLAGS", "CI_IMAGE_"))}
+        env["PATH"] = f"{self.root / 'bin'}:{env['PATH']}"
+
+        def smoke(base: str) -> str:
+            r = subprocess.run(
+                ["make", "-s", "ci-image-smoke", "IMAGE=i:1", f"BASE={base}"],
+                cwd=self.root, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+
+        own = smoke(self.DNF)
+        self.assertIn("OWN i:1", own)
+        self.assertNotIn("DOCKER", own)
+        self.assertIn("DOCKER run", smoke("ubuntu:24.04"))
+
+    def test_the_dockerfile_holds_the_shared_rules(self):
+        """Stock plus the groups: no default input, a verified installer, no
+        extras, and the fingerprint under the name the workflow reads."""
+        text = (ROOT / "docker" / "dnf.Dockerfile").read_text()
+        code = "\n".join(
+            ln for ln in text.splitlines() if not ln.startswith("#")
+        )
+        args = re.findall(r"^ARG (.+)$", code, re.M)
+        self.assertEqual(
+            args, ["BASE", "JB_VERSION", "JB_SHA256", "CI_IMAGE_GROUPS"]
+        )
+        self.assertIn("sha256sum -c", code)
+        self.assertIn("/etc/ci-image-fingerprint", code)
+        for absent in ("ci-extra", "useradd", "dnf install", "apt"):
+            self.assertNotIn(absent, code)
+
+
 class TestOptIn(unittest.TestCase):
     def test_the_files_are_vendored_only_under_has_ci_image(self):
         mk = (ROOT / "standard.mk").read_text(encoding="utf-8")
         block = mk[mk.index("ifeq ($(HAS_CI_IMAGE),1)"):]
         block = block[: block.index("\nendif")]
         for f in ("scripts/ci-image.py", "docker/ci.Dockerfile",
+                  "docker/dnf.Dockerfile",
                   ".github/workflows/ci-image.yml"):
             self.assertIn(f, block)
             self.assertNotIn(f"VENDORED_FILES += {f}",

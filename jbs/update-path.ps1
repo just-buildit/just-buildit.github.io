@@ -31,6 +31,18 @@
     to follow in a non-interactive (ssh) session. Without it the directory
     is appended, and an entry already present anywhere is left alone.
 
+.PARAMETER Before
+    Keep Dir ahead of this entry of the user Path. Dir may then name several
+    directories, separated by `;`. Nothing is written when each is already
+    there and ahead of it, in whatever order; otherwise the ones that are not
+    go first, together, in one write. Unlike -Front, several directories can
+    all have what they asked for, so a second run changes nothing.
+
+.PARAMETER Prune
+    With -Before: also drop the entries under this directory that no longer
+    exist. For winget's Packages, where some packages carry their version in
+    the directory name and an upgrade leaves the old name behind.
+
 .PARAMETER DryRun
     Say what would be done; change nothing.
 
@@ -48,11 +60,16 @@
 
 .EXAMPLE
     jrx update-path -Dir C:/Tools/make/bin -Front
+
+.EXAMPLE
+    jrx update-path -Dir 'C:\Tools\a;C:\Tools\b' -Before C:\Tools\links
 #>
 [CmdletBinding()]
 param(
     [string]$Dir = (Join-Path $HOME '.local\bin'),
     [switch]$Front,
+    [string]$Before,
+    [string]$Prune,
     [switch]$DryRun
 )
 
@@ -60,6 +77,71 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 function Write-JbSay { param([string]$Text) [Console]::Out.WriteLine("update-path: $Text") }
+
+function Get-JbUserPath {
+    # The user Path as the registry holds it: its entries, %VARS% unexpanded,
+    # and the value's type, so that a write can keep both.
+    param([Parameter(Mandatory)][string]$KeyPath)
+    $raw = ''; $kind = 'ExpandString'
+    if (Test-Path -LiteralPath $KeyPath) {
+        $k = Get-Item -LiteralPath $KeyPath
+        $raw = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+        if ($k.GetValueNames() -contains 'Path') { $kind = [string]$k.GetValueKind('Path') }
+    }
+    [pscustomobject]@{ Raw = $raw; Kind = $kind; Entries = @($raw -split ';' | Where-Object { $_ }) }
+}
+
+function Get-JbPlainPath {
+    # An entry as a directory to compare: expanded, no trailing backslash.
+    param([string]$Entry)
+    [Environment]::ExpandEnvironmentVariables($Entry).TrimEnd('\')
+}
+
+function Get-JbNotAhead {
+    <#
+    .SYNOPSIS
+        Those of Want that are not in Entries ahead of the entry Ahead; when
+        Ahead is not an entry, those that are not in Entries at all.
+    #>
+    param([string[]]$Want, [string[]]$Entries, [string]$Ahead)
+    $seen = @()
+    foreach ($e in $Entries) {
+        $plain = Get-JbPlainPath $e
+        if ($plain -eq $Ahead) { break }
+        $seen += $plain
+    }
+    @($Want | Where-Object { $_ -notin $seen })
+}
+
+function Write-JbPathAhead {
+    <#
+    .SYNOPSIS
+        Put every directory of Want ahead of the entry Ahead, and drop the
+        entries under PruneRoot that do not exist, in at most one write.
+        Returns what moved and what was dropped; both empty: nothing written.
+    #>
+    param(
+        [Parameter(Mandatory)][string[]]$Want, [Parameter(Mandatory)][string]$Ahead,
+        [string]$PruneRoot, [Parameter(Mandatory)][string]$KeyPath, [switch]$Preview
+    )
+    $now = Get-JbUserPath -KeyPath $KeyPath
+    $dead = @()
+    if ($PruneRoot) {
+        $dead = @($now.Entries | Where-Object {
+                $plain = Get-JbPlainPath $_
+                $plain.StartsWith("$PruneRoot\", [StringComparison]::OrdinalIgnoreCase) -and
+                -not (Test-Path -LiteralPath $plain)
+            })
+    }
+    $move = @(Get-JbNotAhead -Want $Want -Entries $now.Entries -Ahead $Ahead)
+    if (($move.Count -or $dead.Count) -and -not $Preview) {
+        # Every other entry keeps its order and its unexpanded %VARS%.
+        $rest = @($now.Entries | Where-Object { $_ -notin $dead -and (Get-JbPlainPath $_) -notin $move })
+        if (-not (Test-Path -LiteralPath $KeyPath)) { New-Item -Path $KeyPath -Force | Out-Null }
+        New-ItemProperty -LiteralPath $KeyPath -Name Path -Value (($move + $rest) -join ';') -PropertyType $now.Kind -Force | Out-Null
+    }
+    [pscustomobject]@{ Moved = $move; Dropped = $dead }
+}
 
 function Write-JbUserPath {
     <#
@@ -79,12 +161,9 @@ function Write-JbUserPath {
         if ($Preview) { return 'would add' }
         New-Item -Path $KeyPath -Force | Out-Null
     }
-    $k = Get-Item -LiteralPath $KeyPath
-    $raw = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-    $kind = 'ExpandString'
-    if ($k.GetValueNames() -contains 'Path') { $kind = [string]$k.GetValueKind('Path') }
-    $entries = @($raw -split ';' | Where-Object { $_ })
-    $same = { param($e) [Environment]::ExpandEnvironmentVariables($e).TrimEnd('\') -eq $want }
+    $now = Get-JbUserPath -KeyPath $KeyPath
+    $raw = $now.Raw; $kind = $now.Kind; $entries = $now.Entries
+    $same = { param($e) (Get-JbPlainPath $e) -eq $want }
     $found = @($entries | Where-Object { & $same $_ })
     if ($AtFront) {
         if ($entries.Count -and (& $same $entries[0])) { return 'present' }
@@ -116,6 +195,33 @@ function Send-JbEnvironmentChange {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $key = if ($(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY })) { $(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY }) } else { 'HKCU:\Environment' }
+$scratch = [bool]$(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY })
+$marker = $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER })
+
+if ($Before) {
+    if ($Front) { Write-JbSay 'give -Front or -Before, not both'; exit 2 }
+    $want = @($Dir -split ';' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
+    $ahead = Get-JbPlainPath $Before
+    $r = Write-JbPathAhead -Want $want -Ahead $ahead -PruneRoot (Get-JbPlainPath $Prune) -KeyPath $key -Preview:$DryRun
+    $put = if ($DryRun) { 'would put' } else { 'put' }
+    $dropped = if ($DryRun) { 'would drop' } else { 'dropped' }
+    $end = if ($DryRun) { ' (dry run)' } else { ' (new windows see it)' }
+    if ($r.Moved.Count) { Write-JbSay "Windows user Path: $put $($r.Moved.Count) of $($want.Count) first, ahead of ${ahead}$end" }
+    foreach ($d in $r.Dropped) { Write-JbSay "Windows user Path: $dropped $d, which no longer exists$end" }
+    if (-not $r.Moved.Count -and -not $r.Dropped.Count) {
+        Write-JbSay "Windows user Path: all $($want.Count) already ahead of $ahead -- unchanged"
+    } elseif (-not $DryRun -and -not $scratch) { Send-JbEnvironmentChange }
+    if (-not $DryRun) {
+        # Only what this session lacks: the caller's PATH is this one's.
+        $new = @(Get-JbNotAhead -Want $want -Entries @($env:PATH -split ';' | Where-Object { $_ }) -Ahead $ahead)
+        if ($new.Count -and $marker) {
+            Add-Content -LiteralPath $marker -Value @($new | ForEach-Object { "path $_" })
+            Write-JbSay "this session: jrx puts $($new.Count) on PATH when this exits"
+        } elseif ($new.Count) { Write-JbSay 'this session: open a new window to see it (not run through jrx)' }
+    }
+    exit 0
+}
+
 $result = Write-JbUserPath -Want $Dir -KeyPath $key -Preview:$DryRun -AtFront:$Front
 switch ($result) {
     'present' {
@@ -128,14 +234,14 @@ switch ($result) {
     }
     'would move' { Write-JbSay "Windows user Path: would move $Dir first (dry run)" }
     { $_ -in 'added', 'moved' } {
-        if (-not $(if ($env:JRX_WIN_ENV_KEY) { $env:JRX_WIN_ENV_KEY } else { $env:JB_WIN_ENV_KEY })) { Send-JbEnvironmentChange }
+        if (-not $scratch) { Send-JbEnvironmentChange }
         $verb = @{ added = $(if ($Front) { 'put first' } else { 'appended' }); moved = 'moved first' }[$_]
         Write-JbSay "Windows user Path: $verb $Dir (new windows see it)"
     }
 }
 
-if (-not $DryRun -and $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER })) {
-    Add-Content -LiteralPath $(if ($env:JRX_RELOAD_MARKER) { $env:JRX_RELOAD_MARKER } else { $env:JB_RELOAD_MARKER }) -Value "path $Dir"
+if (-not $DryRun -and $marker) {
+    Add-Content -LiteralPath $marker -Value "path $Dir"
     Write-JbSay "this session: jrx puts $Dir on PATH when this exits"
 } elseif (-not $DryRun -and (($env:PATH -split ';') -notcontains $Dir)) {
     Write-JbSay 'this session: open a new window to see it (not run through jrx)'

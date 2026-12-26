@@ -522,9 +522,10 @@ function Install-JbPython3 {
 function Add-JbWingetSymlinkDir {
     <#
     .SYNOPSIS
-        For each SYMBOLIC link in winget's Links directory, put the
-        directory it points into first on the user Path (update-path.ps1
-        -Front) and on this process's PATH.
+        For each SYMBOLIC link in winget's Links directory, keep the
+        directory it points into ahead of Links on the user Path
+        (update-path.ps1 -Before, one call for all of them) and on this
+        process's PATH. Package directories an upgrade removed are dropped.
 
         winget links most portable packages as hard links (uv, age), and
         some as symbolic links (ezwinports.make). A process in a
@@ -539,16 +540,15 @@ function Add-JbWingetSymlinkDir {
     $dirs = @(Get-ChildItem -LiteralPath $links -File -ErrorAction SilentlyContinue |
         Where-Object { $_.LinkType -eq 'SymbolicLink' -and $_.Target } |
         ForEach-Object { Split-Path -Parent ([string]@($_.Target)[0]) } | Select-Object -Unique)
-    $up = Join-Path $PSScriptRoot 'update-path.ps1'
-    foreach ($d in $dirs) {
-        $flags = @('-Dir', $d, '-Front')
-        if ($DryRun) { $flags += '-DryRun' }
-        $r = Invoke-Child -Script $up -Arguments $flags
-        if ($r.Code -ne 0) { Write-Warn "update-path could not put $d first"; continue }
-        if (-not $DryRun) {
-            $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -ne $d.TrimEnd('\') })
-            $env:PATH = (@($d) + $rest) -join ';'
-        }
+    if (-not $dirs.Count) { return }
+    $flags = @('-Dir', ($dirs -join ';'), '-Before', $links,
+        '-Prune', (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'))
+    if ($DryRun) { $flags += '-DryRun' }
+    $r = Invoke-Child -Script (Join-Path $PSScriptRoot 'update-path.ps1') -Arguments $flags
+    if ($r.Code -ne 0) { Write-Warn "update-path could not put winget's package directories ahead of $links"; return }
+    if (-not $DryRun) {
+        $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -notin $dirs })
+        $env:PATH = ($dirs + $rest) -join ';'
     }
 }
 

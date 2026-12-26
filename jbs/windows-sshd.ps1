@@ -101,14 +101,14 @@
     under UAC elevation is the same account that asked.
 
 .PARAMETER RescopeWslRule
-    Re-scope the jb-sshd-wsl firewall rule to the WSL adapter that exists
+    Re-scope the just-runit-sshd-wsl firewall rule to the WSL adapter that exists
     now, and do nothing else. This is what the scheduled task runs, from
-    the copy of this script under %ProgramData%\just-bashit; it waits up to
+    the copy of this script under %ProgramData%\just-runit; it waits up to
     a minute for the adapter, because the task fires as WSL's virtual
     switch initialises, a moment before the adapter is named.
 
 .PARAMETER CheckWslRule
-    Report, without elevation, whether jb-sshd-wsl admits the WSL adapter
+    Report, without elevation, whether just-runit-sshd-wsl admits the WSL adapter
     that exists now, read from the firewall's persistent store. Exit 0 when
     it does, 1 when it is stale, missing, or there is no WSL adapter.
 
@@ -150,7 +150,11 @@ $ErrorActionPreference = 'Stop'
 $InformationPreference = 'Continue'
 
 $BlockBegin = '# >>> managed by just-runit windows-sshd.ps1 >>>'
-$BlockEnd = '# <<< just-bashit <<<'
+$BlockEnd = '# <<< managed by just-runit windows-sshd.ps1 <<<'
+# The markers earlier releases wrote. A block between them is this script's
+# too: left alone, its keys would stay authorized after GitHub drops them.
+$OldBlockBegin = '# >>> managed by just-bashit windows-sshd.ps1 >>>'
+$OldBlockEnd = '# <<< just-bashit <<<'
 
 # ---------------------------------------------------------------------------
 # Pure functions: text in, text out, no system state. They are what the test
@@ -190,6 +194,13 @@ function Merge-ManagedBlock {
         blank lines are trimmed so repeated runs do not grow the file, and
         the block always ends the file. Keys added by hand live outside the
         markers and are never touched.
+
+        A block an earlier release wrote is replaced too. Releases 0.19 to
+        0.24.1 did not know its opening marker: they kept its keys and
+        dropped its closing marker, so where it ended is lost. In such a
+        block only what GitHub's list looks like is dropped, a bare
+        `type key` line; a line with a comment or options is kept, since
+        someone may have added it by hand after the block.
     .EXAMPLE
         Merge-ManagedBlock -Existing @('ssh-rsa BBBB mine') -Body @('ssh-ed25519 AAAA gh')
     #>
@@ -199,10 +210,20 @@ function Merge-ManagedBlock {
     )
     $kept = New-Object System.Collections.Generic.List[string]
     $skip = $false
-    foreach ($line in @($Existing)) {
-        if ($line -eq $BlockBegin) { $skip = $true; continue }
-        if ($line -eq $BlockEnd) { $skip = $false; continue }
-        if (-not $skip) { $kept.Add($line) }
+    # The lines of an old block that has not been seen to end yet.
+    $open = @()
+    $bareKey = '^(ssh-|ecdsa-|sk-)\S+\s+\S+$'
+    foreach ($line in @($Existing) + @($null)) {
+        if ($line -in $BlockEnd, $OldBlockEnd) { $skip = $false; $open = @(); continue }
+        if ($null -eq $line -or $line -in $BlockBegin, $OldBlockBegin) {
+            foreach ($l in $open) { if ($l.Trim() -and $l.Trim() -notmatch $bareKey) { $kept.Add($l) } }
+            $open = @()
+            if ($null -eq $line) { break }
+            $skip = if ($line -eq $OldBlockBegin) { 'old' } else { 'new' }
+            continue
+        }
+        if ($skip -eq 'old') { $open += $line }
+        elseif (-not $skip) { $kept.Add($line) }
     }
     while ($kept.Count -gt 0 -and $kept[$kept.Count - 1].Trim() -eq '') {
         $kept.RemoveAt($kept.Count - 1)
@@ -307,9 +328,14 @@ function Install-WithWinget {
 
 # The rule that admits this machine's own WSL to port 22, and the task that
 # keeps it pointed at WSL's adapter.
-$WslRuleName = 'jb-sshd-wsl'
-$RescopeTaskName = 'jb-sshd-wsl-rescope'
-$RescopeTaskPath = '\just-bashit\'
+$WslRuleName = 'just-runit-sshd-wsl'
+$RescopeTaskName = 'sshd-wsl-rescope'
+$TaskPath = '\just-runit\'
+
+# What releases up to 0.24.1 called them. A machine set up by one of those
+# still has these until a setup run has put the new ones in place.
+$OldWslRuleName = 'jb-sshd-wsl'
+$OldTaskPath = '\just-bashit\'
 
 # The host side of WSL's NAT switch. Only WSL's VM is attached to that
 # switch, so traffic arriving on this adapter is this machine's WSL and
@@ -375,10 +401,19 @@ function Sync-SshdPortRule {
     "  ok    firewall: port 22 from $($RemoteAddress -join ', ')"
 }
 
+function Clear-OldWslRule {
+    # The rule under its old name goes only once the new one exists: between
+    # them they are how this machine's WSL reaches port 22.
+    if (-not (Get-NetFirewallRule -Name $OldWslRuleName -ErrorAction SilentlyContinue)) { return }
+    if (-not (Get-NetFirewallRule -Name $WslRuleName -ErrorAction SilentlyContinue)) { return }
+    Remove-NetFirewallRule -Name $OldWslRuleName
+    Write-Information "  ok    firewall: rule $OldWslRuleName is now $WslRuleName"
+}
+
 function Sync-WslSshdRule {
     <#
     .SYNOPSIS
-        Point the jb-sshd-wsl rule at the WSL adapter that exists now,
+        Point the just-runit-sshd-wsl rule at the WSL adapter that exists now,
         creating the rule when it is absent. Returns $true when there was
         an adapter to point it at.
     .DESCRIPTION
@@ -393,7 +428,7 @@ function Sync-WslSshdRule {
         it current; HNS does the same to its own `IF=`-scoped rules for
         WSL's DNS.
 
-        Only jb-sshd-wsl is touched. The -RemoteAddress rule for port 22
+        Only just-runit-sshd-wsl is touched. The -RemoteAddress rule for port 22
         (OpenSSH-Server-In-TCP) is never read or written here.
     #>
     $wslIf = @(Select-WslInterface @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue) |
@@ -408,13 +443,14 @@ function Sync-WslSshdRule {
             -Profile Any -InterfaceAlias $wslIf | Out-Null
     }
     Write-Information "  ok    firewall: port 22 from this machine's WSL ($($wslIf -join ', '))"
+    Clear-OldWslRule
     return $true
 }
 
 function Test-WslRuleScope {
     <#
     .SYNOPSIS
-        Whether a persisted jb-sshd-wsl rule admits exactly the WSL
+        Whether a persisted just-runit-sshd-wsl rule admits exactly the WSL
         adapter(s) given. Text in, verdict out.
     .DESCRIPTION
         Rule is the rule's value in the firewall's persistent store
@@ -444,7 +480,7 @@ function Test-WslRuleScope {
 function Install-TaskScript {
     <#
     .SYNOPSIS
-        Copy this script to %ProgramData%\just-bashit, where only
+        Copy this script to %ProgramData%\just-runit, where only
         Administrators and SYSTEM can write it, and return the copy's path.
     .DESCRIPTION
         A SYSTEM task must never run a file the user can rewrite, and
@@ -454,7 +490,7 @@ function Install-TaskScript {
         reads it).
     #>
     param([string]$Source)
-    $dir = Join-Path $env:ProgramData 'just-bashit'
+    $dir = Join-Path $env:ProgramData 'just-runit'
     $target = Join-Path $dir 'windows-sshd.ps1'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' `
@@ -476,7 +512,7 @@ function Register-WslRescopeTask {
     .DESCRIPTION
         The task runs a copy of this script, not the one setup-system left
         in the user's %TEMP%: a SYSTEM task must never run a file the user
-        can rewrite. The copy lives in %ProgramData%\just-bashit, whose ACL
+        can rewrite. The copy lives in %ProgramData%\just-runit, whose ACL
         is reset to Administrators and SYSTEM in full, Users read-only (the
         unelevated -CheckWslRule reads it).
 
@@ -501,14 +537,14 @@ function Register-WslRescopeTask {
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances Queue
-    Register-ScheduledTask -TaskName $RescopeTaskName -TaskPath $RescopeTaskPath -Action $action `
+    Register-ScheduledTask -TaskName $RescopeTaskName -TaskPath $TaskPath -Action $action `
         -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Information ("  ok    task $RescopeTaskPath$RescopeTaskName re-scopes $WslRuleName " +
+    Write-Information ("  ok    task $TaskPath$RescopeTaskName re-scopes $WslRuleName " +
         'whenever WSL rebuilds its adapter')
 }
 
-$KeyRefreshTaskName = 'jb-sshd-key-refresh'
-$KeepAliveTaskName = 'jb-wsl-keepalive'
+$KeyRefreshTaskName = 'sshd-key-refresh'
+$KeepAliveTaskName = 'wsl-keepalive'
 #: How often the key list is re-read from GitHub, after the startup run.
 $KeyRefreshEvery = New-TimeSpan -Hours 4
 #: How often the keep-alive is re-asserted. A running instance makes the
@@ -540,9 +576,9 @@ function Register-KeyRefreshTask {
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $KeyRefreshTaskName -TaskPath $RescopeTaskPath -Action $action `
+    Register-ScheduledTask -TaskName $KeyRefreshTaskName -TaskPath $TaskPath -Action $action `
         -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Information ("  ok    task $RescopeTaskPath$KeyRefreshTaskName re-reads " +
+    Write-Information ("  ok    task $TaskPath$KeyRefreshTaskName re-reads " +
         "github.com/$GitHubUser.keys at startup and every $($KeyRefreshEvery.TotalHours) h")
 }
 
@@ -591,10 +627,92 @@ function Register-WslKeepAliveTask {
     $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$User" -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $KeepAliveTaskName -TaskPath $RescopeTaskPath -Action $action `
+    Register-ScheduledTask -TaskName $KeepAliveTaskName -TaskPath $TaskPath -Action $action `
         -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
-    Write-Information ("  ok    task $RescopeTaskPath$KeepAliveTaskName keeps $User's default WSL " +
+    Write-Information ("  ok    task $TaskPath$KeepAliveTaskName keeps $User's default WSL " +
         "distro running from boot")
+}
+
+function Wait-TaskRunning {
+    # Start a task and wait up to 20 s for it to be Running, and still
+    # Running 2 s later: a client that cannot open the distro exits at once.
+    param([string]$Name)
+    Start-ScheduledTask -TaskPath $TaskPath -TaskName $Name -ErrorAction SilentlyContinue
+    $seen = 0
+    for ($i = 0; $i -lt 20; $i++) {
+        $state = "$((Get-ScheduledTask -TaskPath $TaskPath -TaskName $Name).State)"
+        $seen = if ($state -eq 'Running') { $seen + 1 } else { 0 }
+        if ($seen -eq 3) { return $true }
+        Start-Sleep -Seconds 1
+    }
+    $false
+}
+
+function Clear-OldTaskFolder {
+    # Task Scheduler keeps an empty folder, and only its COM object removes one.
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $service.GetFolder('\').DeleteFolder($OldTaskPath.Trim('\'), 0)
+}
+
+function Clear-OldTask {
+    <#
+    .SYNOPSIS
+        Remove the scheduled tasks, firewall rule and script copy that
+        releases up to 0.24.1 made under the names just-bashit and jb-*,
+        each only once its replacement is in place.
+    .DESCRIPTION
+        Run last, with sshd already answering. These are how a headless
+        machine stays reachable, so an old one without a replacement stays:
+
+        * a task goes when the task that replaces it is registered. This run
+          may not have registered it (-KeysFile has no key-refresh task).
+        * the keep-alive goes when its replacement is Running. The old one's
+          wsl.exe may be all that holds the distro open, and with it
+          tailscaled and the ssh session this may be running in.
+        * the rule goes when the new rule exists (Clear-OldWslRule), after
+          the old re-scope task, which would write it again. With no WSL
+          adapter yet, the new re-scope task's first run does this.
+        * the script copy goes when neither SYSTEM task that ran it is left.
+    #>
+    $names = [ordered]@{
+        'jb-sshd-key-refresh' = $KeyRefreshTaskName
+        'jb-sshd-wsl-rescope' = $RescopeTaskName
+        'jb-wsl-keepalive'    = $KeepAliveTaskName
+    }
+    $left = @()
+    foreach ($old in $names.Keys) {
+        $new = $names[$old]
+        if (-not (Get-ScheduledTask -TaskPath $OldTaskPath -TaskName $old -ErrorAction SilentlyContinue)) { continue }
+        $why = $null
+        if (-not (Get-ScheduledTask -TaskPath $TaskPath -TaskName $new -ErrorAction SilentlyContinue)) {
+            $why = 'this run made no replacement'
+        }
+        elseif ($new -eq $KeepAliveTaskName -and -not (Wait-TaskRunning -Name $new)) {
+            $why = "$TaskPath$new did not start"
+        }
+        if ($why) {
+            $left += $old
+            Write-Information "  kept  task $OldTaskPath${old}: $why"
+            continue
+        }
+        Stop-ScheduledTask -TaskPath $OldTaskPath -TaskName $old
+        Unregister-ScheduledTask -TaskPath $OldTaskPath -TaskName $old -Confirm:$false
+        Write-Information "  ok    task $OldTaskPath$old is now $TaskPath$new"
+    }
+    Clear-OldWslRule
+    if ('jb-sshd-key-refresh' -notin $left -and 'jb-sshd-wsl-rescope' -notin $left) {
+        $dir = Join-Path $env:ProgramData 'just-bashit'
+        Remove-Item -LiteralPath (Join-Path $dir 'windows-sshd.ps1') -Force -ErrorAction SilentlyContinue
+        # Only when empty: anything else in it is not this script's.
+        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            Remove-Item -LiteralPath $dir -Force
+        }
+    }
+    if (-not (Get-ScheduledTask -TaskPath $OldTaskPath -ErrorAction SilentlyContinue)) {
+        # Absent on a machine that never had it, and harmless when it stays.
+        try { Clear-OldTaskFolder } catch { Write-Verbose "task folder ${OldTaskPath}: $($_.Exception.Message)" }
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -1110,6 +1228,9 @@ foreach ($name in $dependents) { Start-Service -Name $name }
 $listening = Get-NetTCPConnection -State Listen -LocalPort 22 -ErrorAction SilentlyContinue
 if (-not $listening) { throw 'sshd restarted but nothing is listening on port 22' }
 Write-Information '  ok    sshd running, starts at boot, listening on 22'
+
+# -- 7b. names from before the rename, now that everything new is in place ----
+Clear-OldTask
 
 # -- 8. the ssh agent ------------------------------------------------------------
 if ($SshAgent) { Enable-SshAgentService }

@@ -14,7 +14,7 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.24.1"
+_VERSION="0.25.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -44,7 +44,7 @@ f7b7a5b085a14b4d72cc19b751fce92a5e70021398bb3adef20d8fe0d70d4b8b  install-deps.p
 371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31  toml.ps1
 0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d  update-path.ps1
 d61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9  windows-folders.ps1
-2e9887ff87992c621b4e3ba6342667a40f19e3180fec7b7996c46bd50a64dc02  windows-sshd.ps1
+cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585  windows-sshd.ps1
 864766490eb22fed411e5f62c673c3bc8d2de0aa602737ee1ab0e582bec1ec11  bashrc-template.sh
 a541a9507b03bfda5dfbb0a28f38899bd642036dfd3d952476140fe3f8a04089  datetime.sh
 c2c3f18207479e5f2c878b88654aec3b038ee1292ce0c0c75dac795748f2855c  environment.sh
@@ -67,7 +67,7 @@ c65080f3161a3e3425ce3a0abcb77aa93db0ca33b980e120b8302b5eca71dfc4  runner-host.sh
 df2e10cb4e5cc36c400526a373344470f840a26e4471e157b42715b2a9fdc51d  ssh-to-windows.sh
 a128b6c24b6e365408f13cb754d4467fe3dbc54c0ef30cf23aaf480dc061fda2  toml.sh
 577646cf0cac2655c948ee34686c3f7baf8af234843473c69cad8da80f2e0d41  update-path.sh
-2014d72a23ec2e9afbe0be1a2ec4226281ea802ba497b878242bf9c5dfa6c47e  windows.sh'
+a05e188e2073267176bc01082ea005477b6bed4421306e8dc1c3a9b3774e59ef  windows.sh'
 # script-sums: end
 
 # The built-in namespaces, one row each: "NAME BASE-URL". The resolver, its

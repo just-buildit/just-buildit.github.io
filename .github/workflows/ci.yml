@@ -1583,9 +1583,21 @@ jobs:
           esac
           python3 tests/test_std_behind.py
 
+  # jrx runs its own scripts from this site. What is served is what just-runit
+  # released, compared with its tags, so an edit to a served script cannot be
+  # merged here: it has to be released there first.
+  served-scripts:
+    name: Served scripts are the released ones
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: python -I scripts/served-scripts.py check
+
   ci-passed:
     name: CI passed
     needs:
+      - served-scripts
       - standard-mk
       - std-modes-old-git
       - std-check-macos

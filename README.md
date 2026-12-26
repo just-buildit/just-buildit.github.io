@@ -155,19 +155,25 @@ not passed — it has not run, and it says so by failing.
 
 ## How the mirror works
 
-`get-just-*.sh` scripts live in their source repos under `src/`. A
-GitHub Actions workflow (`.github/workflows/mirror.yml`) fetches them
-on a daily cron, on manual dispatch, and on a `repository_dispatch`
-event of type `mirror`. Source repos can fire that event from their
-own CI on every push to `main`, making the mirror near-instant.
+`jrx` runs just-runit's scripts from this site, so the site serves what
+just-runit released and nothing else:
 
-To add a new mirrored script: append an entry to the `SOURCES`
-associative array in the workflow and commit.
+| Path                                               | Holds                                                |
+| -------------------------------------------------- | ---------------------------------------------------- |
+| `jbs/v<version>/`                                  | one release's scripts, from 0.24.0 on; never changed |
+| `jbs/`, `get-jrx.*`, `get-jb.*`, `install-deps.sh` | the latest release's                                 |
+
+`.github/workflows/mirror.yml` copies the latest release with
+`scripts/served-scripts.py`: when just-runit releases, daily, and by hand. It
+opens a pull request that merges itself once CI passes.
+
+CI compares every one of these files with just-runit's tags, on every pull
+request. To change a script, change it in just-runit and release it.
 
 ## Local edits
 
 `aliases.toml`, `index.html` and `standard.mk` are hand-edited in this
-repo. The mirror workflow only touches `get-just-*.sh` files.
+repo. The mirror workflow does not touch them.
 
 `standard.mk` is **canonical here**, and this repo is deliberately not one
 of its adopters — it has no `Makefile`, so it consumes nothing it also

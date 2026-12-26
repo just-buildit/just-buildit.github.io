@@ -40,13 +40,19 @@
     way the script itself finds them -- beside it -- so every
     `Join-Path $PSScriptRoot 'X.ps1'` in a fetched script names a file that
     is fetched into the same directory. The dependency list is read out of
-    the script, not kept in a manifest that could drift from it. A sibling
+    the script, not kept in a manifest that could drift from it.
+
+    just-runit's own scripts come from the folder of this release, and each
+    is checked against the SHA-256 this file carries, every time it runs. One
+    that differs is refused, and so is a redirect from that site.
+
+    A script from a URL or from JRX_JBS_BASE is not checked. A sibling of it
     that cannot be fetched is a warning, not an error: the script fails
     itself, with its own message, if it truly needs it.
 
-    Cache: %LOCALAPPDATA%\just-runit\jbs (JRX_CACHE_DIR), a file reused for
-    24 hours (JRX_CACHE_TTL seconds). -Refresh or --refresh refetches. A fetch
-    that fails with a cached copy present uses the copy and says so.
+    Cache: %LOCALAPPDATA%\just-runit\jbs (JRX_CACHE_DIR). An unchecked file
+    is reused for 24 hours (JRX_CACHE_TTL seconds); if refetching it fails,
+    the cached copy is used, with a warning. -Refresh or --refresh refetches.
 
     Windows PowerShell 5.1 and PowerShell 7 both run this file, because
     get-jrx.ps1 bootstraps from 5.1 on a bare machine. The script it runs
@@ -81,8 +87,28 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.23.0'
-$script:DefaultBase = 'https://just-buildit.github.io/jbs'
+$script:RunitVersion = '0.24.0'
+$script:SiteRoot = 'https://just-buildit.github.io'
+# Each release has a folder of its own there, which never changes.
+$script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
+
+# The SHA-256 of every PowerShell script this release ships. One from the
+# default namespace is run only when it matches. Written by `make
+# script-sums`; `make lint` fails when a script changed and this did not.
+# script-sums: begin
+$script:JbsSums = @{
+    'get-jrx.ps1' = 'bb60c0ce2be8d89b2169658bc5c89f5c478c2a8e3ab24ba4773beaacb6241882'
+    'install-deps.ps1' = 'f7b7a5b085a14b4d72cc19b751fce92a5e70021398bb3adef20d8fe0d70d4b8b'
+    'pkg.ps1' = '55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96'
+    'profile-template.ps1' = '59b5d5d97554495e8efbefa3ccae281deee86ff4457ab533825fc84f506b14fe'
+    'secret.ps1' = '00f485026a277b6d92908392170d5fdb47eeef8c97732d5983b0d8987f86a04c'
+    'setup-system.ps1' = '2c72645abefefe4abcb8583806f72ad15518b1985ce64d0841bd93269da78e95'
+    'toml.ps1' = '371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31'
+    'update-path.ps1' = '6cf50e299c644505778530b4217e830c5498d6b13f8e1476ac7010055e739905'
+    'windows-folders.ps1' = 'd61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9'
+    'windows-sshd.ps1' = '2e9887ff87992c621b4e3ba6342667a40f19e3180fec7b7996c46bd50a64dc02'
+}
+# script-sums: end
 
 function Get-JbBase {
     if ($(if ($env:JRX_JBS_BASE) { $env:JRX_JBS_BASE } else { $env:JB_JBS_BASE })) { return $(if ($env:JRX_JBS_BASE) { $env:JRX_JBS_BASE } else { $env:JB_JBS_BASE }).TrimEnd('/', '\') }
@@ -122,7 +148,17 @@ function Get-JbRemoteFile {
             # 5.1 defaults to protocols GitHub Pages refuses.
             [Net.ServicePointManager]::SecurityProtocol =
                 [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing
+            # The org's own pages never redirect, so one there is refused.
+            if ($Url.StartsWith("$($script:SiteRoot)/")) {
+                try {
+                    Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -MaximumRedirection 0
+                } catch {
+                    # 5.1 says only "Operation is not valid" for a redirect.
+                    throw "could not fetch $Url (a redirect there is refused): $($_.Exception.Message)"
+                }
+            } else {
+                Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing
+            }
         } else {
             $src = $Url -replace '^file:///', ''
             Copy-Item -LiteralPath $src -Destination $tmp
@@ -133,11 +169,31 @@ function Get-JbRemoteFile {
     }
 }
 
+function Get-JbSha256 {
+    <#
+    .SYNOPSIS
+        The SHA-256 of a file, in lower case, or '' when there is no file.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($Path))
+    } finally { $sha.Dispose() }
+    [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+}
+
 function Get-JbCachedFile {
     <#
     .SYNOPSIS
         The local path of Name from the namespace, fetched when the cache
         is missing, stale, or -Refresh was asked for.
+    .DESCRIPTION
+        From the default namespace, a file is this release's or it is
+        refused: it is checked against JbsSums every time, whatever its age,
+        and taken from beside this script when the right one is there (a
+        checkout, a PyPI install). Another base is its owner's: a file from
+        it is reused for the cache's lifetime and not checked.
     #>
     param(
         [Parameter(Mandatory)][string]$Base,
@@ -155,6 +211,22 @@ function Get-JbCachedFile {
     } finally { $sha.Dispose() }
     $key = ([BitConverter]::ToString($hash).Replace('-', '')).Substring(0, 16).ToLowerInvariant()
     $dest = Join-Path (Join-Path (Get-JbCacheDir) $key) $Name
+    if ($Base -eq $script:DefaultBase) {
+        $want = $script:JbsSums[$Name]
+        if (-not $want) { throw "just-runit $($script:RunitVersion) has no script '$Name'" }
+        if (-not $Refresh -and (Get-JbSha256 -Path $dest) -eq $want) { return $dest }
+        $beside = Join-Path $PSScriptRoot $Name
+        if ((Get-JbSha256 -Path $beside) -eq $want) {
+            Get-JbRemoteFile -Url $beside -Dest $dest
+            return $dest
+        }
+        Get-JbRemoteFile -Url "$Base/$Name" -Dest $dest
+        if ((Get-JbSha256 -Path $dest) -ne $want) {
+            Remove-Item -LiteralPath $dest -Force
+            throw "$Base/$Name is not the file just-runit $($script:RunitVersion) was released with (sha256 mismatch); nothing was run"
+        }
+        return $dest
+    }
     $fresh = $false
     if (Test-Path -LiteralPath $dest) {
         $age = ((Get-Date) - (Get-Item -LiteralPath $dest).LastWriteTime).TotalSeconds
@@ -219,6 +291,8 @@ function Get-JbScriptSet {
             try {
                 $queue.Enqueue((Get-JbCachedFile -Base $Base -Name $sib -Refresh $Refresh))
             } catch {
+                # One of this release's own is missing or refused: stop.
+                if ($Base -eq $script:DefaultBase) { throw }
                 Write-Warning "$Name names $sib beside it, which could not be fetched: $($_.Exception.Message)"
             }
         }

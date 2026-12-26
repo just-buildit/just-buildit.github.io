@@ -227,7 +227,10 @@ function Invoke-JbDownload {
             # Pages refuses; TLS 1.2 by hand.
             [Net.ServicePointManager]::SecurityProtocol =
                 [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing
+            # Our own pages never redirect, so one there is refused.
+            $redir = @{}
+            if ($Url.StartsWith('https://just-buildit.github.io/')) { $redir = @{ MaximumRedirection = 0 } }
+            Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing @redir
         } else {
             Copy-Item -LiteralPath ($Url -replace '^file:///', '') -Destination $tmp
         }

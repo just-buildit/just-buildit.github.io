@@ -429,7 +429,7 @@ _asset() {
 	_log "fetching ${_JBS_BASE}/${name}"
 	_curl_retry_opts_init
 	_curl_tls_init
-	if ! curl -sSL --fail "${_CURL_RETRY_OPTS[@]}" --connect-timeout 30 \
+	if ! curl -sSL --max-redirs 0 --fail "${_CURL_RETRY_OPTS[@]}" --connect-timeout 30 \
 		"${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" -o "${dest}" "${_JBS_BASE}/${name}"; then
 		rm -f "${dest}"
 		echo "error: cannot obtain ${name} (no sibling copy, fetch failed)" >&2

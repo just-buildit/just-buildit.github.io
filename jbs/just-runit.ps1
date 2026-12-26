@@ -87,7 +87,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.24.1'
+$script:RunitVersion = '0.25.0'
 $script:SiteRoot = 'https://just-buildit.github.io'
 # Each release has a folder of its own there, which never changes.
 $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
@@ -106,7 +106,7 @@ $script:JbsSums = @{
     'toml.ps1' = '371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31'
     'update-path.ps1' = '0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d'
     'windows-folders.ps1' = 'd61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9'
-    'windows-sshd.ps1' = '2e9887ff87992c621b4e3ba6342667a40f19e3180fec7b7996c46bd50a64dc02'
+    'windows-sshd.ps1' = 'cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585'
 }
 # script-sums: end
 

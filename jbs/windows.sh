@@ -94,7 +94,7 @@ win-home() {
 # The host is WSL's default gateway (NAT networking), then, if that does not
 # answer, this machine's Windows tailnet address (`tailscale.exe ip -4`).
 # JRX_WIN_HOST names the one host to try instead. The gateway is reached
-# through jb-sshd-wsl, a rule pinned to WSL's adapter; on a box set up before
+# through just-runit-sshd-wsl, a rule pinned to WSL's adapter; on a box set up before
 # the task that re-pins it existed, the first reboot strands it, and the
 # step that would register the task could not reach Windows through the rule
 # it repairs (#218, measured on a WSL test machine 2026-11-07). The tailnet route is

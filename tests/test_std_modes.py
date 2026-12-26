@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -912,33 +913,33 @@ class RuleAgreement(unittest.TestCase):
     """The ``#!`` rule is written twice; this is the gate that they agree.
 
     ``_std_mode`` (standard.mk) decides ``want`` from a file's first two
-    bytes, and mirror.yml's "Set modes from content" step applies the same
-    rule when it writes the files the mirror serves. The macro reads the git
-    index and the mirror has none, so they cannot share code (#301); a
-    comment saying "change both" is not a gate, this is.
+    bytes, and scripts/served-scripts.py applies the same rule to the files it
+    serves. One is shell in a make recipe and the other Python, so they cannot
+    share code (#301). Both are run here over the same bytes.
     """
 
     CONDITION = re.compile(r"\[ \"[^\]]*head -c2[^\]]*\]")
+    SAMPLES = (b"#!/bin/sh\n", b"#!", b"#", b"", b"# !x\n", b" #!x\n", b"x")
 
-    def condition(self, path: pathlib.Path, make_escapes: bool) -> str:
-        text = path.read_text(encoding="utf-8")
-        found = self.CONDITION.findall(text)
-        self.assertEqual(
-            len(found), 1, f"{path.name}: expected one #! test, got {found}"
-        )
-        cond = found[0]
-        if make_escapes:
-            # In a make recipe `$$` is `$` and `\#` is `#`.
-            cond = cond.replace("$$", "$").replace("\\#", "#")
-        return cond
-
-    def test_mirror_and_std_mode_test_the_same_bytes(self) -> None:
-        std = self.condition(STD, True)
-        mirror = self.condition(
-            ROOT / ".github" / "workflows" / "mirror.yml", False
-        )
-        self.assertEqual(std, mirror)
-        self.assertIn("'#!'", std)
+    def test_mirror_and_std_mode_decide_the_same(self) -> None:
+        found = self.CONDITION.findall(STD.read_text(encoding="utf-8"))
+        self.assertEqual(len(found), 1, f"expected one #! test, got {found}")
+        # In a make recipe `$$` is `$` and `\#` is `#`.
+        cond = found[0].replace("$$", "$").replace("\\#", "#")
+        self.assertIn('"$f"', cond)
+        served = runpy.run_path(str(ROOT / "scripts/served-scripts.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            f = pathlib.Path(tmp) / "f"
+            for data in self.SAMPLES:
+                with self.subTest(data=data):
+                    f.write_bytes(data)
+                    r = subprocess.run(
+                        ["sh", "-c", cond], cwd=tmp, env={**os.environ, "f": "f"}
+                    )
+                    self.assertIn(r.returncode, (0, 1))
+                    self.assertEqual(
+                        served["mode"](data) == 0o755, r.returncode == 0
+                    )
 
 
 class CanonicalModes(unittest.TestCase):

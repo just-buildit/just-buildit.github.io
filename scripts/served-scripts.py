@@ -71,6 +71,18 @@ def served(name: str) -> bool:
     return name.endswith((".sh", ".ps1")) or name == "just-runit"
 
 
+def mode(data: bytes) -> int:
+    """The mode a file is served with: executable if it starts with ``#!``.
+
+    ``_std_mode`` in standard.mk applies the same rule to a tracked file (#289,
+    #301); tests/test_std_modes.py holds the two together.
+
+    >>> oct(mode(b"#!/bin/sh")), oct(mode(b"# a library"))
+    ('0o755', '0o644')
+    """
+    return 0o755 if data[:2] == b"#!" else 0o644
+
+
 def git(*args: str, cwd: Path) -> str:
     """Run git in cwd and return its output; its failure is ours."""
     return subprocess.run(
@@ -158,8 +170,7 @@ def write(root: Path, clone: Path, tag: str) -> None:
 
     def put(name: str, dest: Path) -> None:
         shutil.copyfile(clone / SRC / name, dest)
-        # A file starting with #! is executable, any other is not (#289).
-        dest.chmod(0o755 if dest.read_bytes()[:2] == b"#!" else 0o644)
+        dest.chmod(mode(dest.read_bytes()))
 
     folder = jbs / tag
     # An existing folder is left alone; `check` says if it differs.

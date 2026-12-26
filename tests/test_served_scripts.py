@@ -103,6 +103,15 @@ class ServedScripts(unittest.TestCase):
                 p.write_bytes(was)
         self.ok("check")
 
+    def test_a_gitattributes_cannot_hide_a_change(self) -> None:
+        self.ok("write", "v0.24.0")
+        subprocess.run(["git", "init", "-q", str(self.site)], check=True)
+        (self.site / ".gitattributes").write_text("* text eol=lf\n")
+        self.ok("check")
+        p = self.site / "jbs/pkg.sh"
+        p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+        self.refused("jbs/pkg.sh differs from the release")
+
     def test_an_added_file_or_folder_is_refused(self) -> None:
         self.ok("write", "v0.24.0")
         extra = self.site / "jbs/v0.24.0/extra.sh"

@@ -19,7 +19,7 @@ jobs:
       # No saved credentials: checkout would store GITHUB_TOKEN as an auth
       # header, which overrides the App token on the push below (measured:
       # 403 as github-actions[bot]).
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -47,7 +47,7 @@ jobs:
       # runs update the open PR instead of stacking new ones.
       - name: Mint an App token
         id: token
-        uses: actions/create-github-app-token@v3.5.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ secrets.ADOPTER_APP_CLIENT_ID }}
           private-key: ${{ secrets.ADOPTER_APP_PRIVATE_KEY }}

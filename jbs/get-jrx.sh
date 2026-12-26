@@ -87,7 +87,9 @@ _jb_install() {
 
 	_jb_say "fetching jb from ${RUNIT_URL}"
 	_curl_tls_init
-	if ! curl -sSL --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
+	# Our own pages never redirect, so a redirect is refused: with -L and
+	# --max-redirs 0 curl fails, where without -L it would save the page.
+	if ! curl -sSL --max-redirs 0 --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
 		-o "${tmp_runit}" "${RUNIT_URL}"; then
 		printf "\033[1;31m  !!  \033[0mfailed to download jb\n" >&2
 		return 1
@@ -180,8 +182,10 @@ _jb_install() {
 	local jb_conf="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit}}"
 	local jbx_sh="${jb_conf}/jbx-shell.sh"
 	mkdir -p "${jb_conf}"
-	if curl -sSL --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
-		-o "${jbx_sh}.new" "${RAW_BASE}/jbx-shell.sh"; then
+	# Through the jrx just installed, which checks it.
+	local jbx_src
+	if jbx_src=$("${INSTALL_DIR}/just-runit" -f just-runit:jbx-shell) &&
+		cp "${jbx_src}" "${jbx_sh}.new"; then
 		mv -f "${jbx_sh}.new" "${jbx_sh}"
 		# shellcheck source=/dev/null
 		. "${jbx_sh}"

@@ -14,17 +14,61 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.23.0"
+_VERSION="0.24.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
 _JB_DEFAULT_NS="just-buildit"
 _JB_DEFAULT_BASE="https://just-buildit.github.io"
 
-# just-runit source base — sibling libs co-fetched for inter-lib calls.
-# Served from the Pages CDN (mirror of src/just_runit/), NOT
-# raw.githubusercontent, which rate-limits shared CI runner IPs.
-_JBS_BASE="https://just-buildit.github.io/jbs"
+# Where just-runit's own scripts are served: the Pages CDN, NOT
+# raw.githubusercontent, which rate-limits shared CI runner IPs. Each release
+# has a folder of its own there that never changes, and this jrx reads the one
+# of its own version. The unversioned files under _JBS_ROOT are the latest
+# release's, for a jrx from before 0.24.0 and for the installers.
+_JBS_ROOT="https://just-buildit.github.io/jbs"
+_JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
+
+# The SHA-256 of every script this release ships, as `sha256sum` prints it.
+# jrx runs none of them unless all of them match (_acquire_jbs), so a file
+# changed on the site, on the way, or in the cache is refused. Written by
+# `make script-sums`; `make lint` fails when a script changed and this did not.
+# just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
+# script-sums: begin
+_JBS_SUMS='bb60c0ce2be8d89b2169658bc5c89f5c478c2a8e3ab24ba4773beaacb6241882  get-jrx.ps1
+f7b7a5b085a14b4d72cc19b751fce92a5e70021398bb3adef20d8fe0d70d4b8b  install-deps.ps1
+55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
+59b5d5d97554495e8efbefa3ccae281deee86ff4457ab533825fc84f506b14fe  profile-template.ps1
+00f485026a277b6d92908392170d5fdb47eeef8c97732d5983b0d8987f86a04c  secret.ps1
+2c72645abefefe4abcb8583806f72ad15518b1985ce64d0841bd93269da78e95  setup-system.ps1
+371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31  toml.ps1
+6cf50e299c644505778530b4217e830c5498d6b13f8e1476ac7010055e739905  update-path.ps1
+d61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9  windows-folders.ps1
+2e9887ff87992c621b4e3ba6342667a40f19e3180fec7b7996c46bd50a64dc02  windows-sshd.ps1
+864766490eb22fed411e5f62c673c3bc8d2de0aa602737ee1ab0e582bec1ec11  bashrc-template.sh
+a541a9507b03bfda5dfbb0a28f38899bd642036dfd3d952476140fe3f8a04089  datetime.sh
+c2c3f18207479e5f2c878b88654aec3b038ee1292ce0c0c75dac795748f2855c  environment.sh
+b738f3edc2c1d91188a50781079b9231582a7c68b38b4f667800b1acd7b86d23  file.sh
+a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
+d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
+a82563feb7018df0f7187a23d29b8c00707399b614f80e0e015cadbdb176e5be  get-jrx.sh
+c466b920c875540794b1d22a90f5611642875a722d4ef77e64bf10e1a9cf2949  inspect.sh
+57a2f98908daf4e713cdaab53738bdf62e1d97a20abf08e1910c5b70307f1f67  install-deps.sh
+d25e97494bb2a13b46af0654376bc112106ac9dd190d9889531b39e7621ba200  jbx-shell.sh
+380b7c5b1a28e5f80eb82eca6a63837f8d34d235b0d9817b5bec43d2588bdadc  logging.sh
+41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh
+3646cc6c03d0e3caba1b302a342ba1632cd0ef83d4e0d2ccb2e86022873f7171  match.sh
+ab067562db9a1cd23a590f9396c3d73924b70294a93da5915027b912447555e2  network.sh
+08051f8bb228e11cfa08f7c2a94f9153d0c3813e2bbe8389c22e22eba8489aec  path.sh
+7be9b28fcef81850971d6960b27482800ae2bf48db63d6540531208dd14c6c33  pkg.sh
+81228249f8f3c15d2f134175c917f0f8c5a42d2dfbbccd05714a7802fb756454  profile-template.sh
+c65080f3161a3e3425ce3a0abcb77aa93db0ca33b980e120b8302b5eca71dfc4  runner-host.sh
+62b779a6223448bf6c50ed8383202f3aabf0ee451b7e0516e7a7cfcfc20981f0  setup-system.sh
+df2e10cb4e5cc36c400526a373344470f840a26e4471e157b42715b2a9fdc51d  ssh-to-windows.sh
+a128b6c24b6e365408f13cb754d4467fe3dbc54c0ef30cf23aaf480dc061fda2  toml.sh
+577646cf0cac2655c948ee34686c3f7baf8af234843473c69cad8da80f2e0d41  update-path.sh
+2014d72a23ec2e9afbe0be1a2ec4226281ea802ba497b878242bf9c5dfa6c47e  windows.sh'
+# script-sums: end
 
 # The built-in namespaces, one row each: "NAME BASE-URL". The resolver, its
 # unknown-namespace error and the help text all read this table, so a
@@ -32,7 +76,7 @@ _JBS_BASE="https://just-buildit.github.io/jbs"
 # error only: it resolves through the co-fetch bundle, not through a base.
 _NAMESPACES=(
 	"just-buildit ${_JB_DEFAULT_BASE}"
-	"just-runit ${_JBS_BASE}"
+	"just-runit ${_JBS_ROOT}"
 	"just-makeit ${_JB_DEFAULT_BASE}/just-makeit"
 )
 
@@ -84,13 +128,6 @@ _ns_user_rows() {
 # environment at once, so nothing jrx runs -- a nested jrx included -- sees it.
 _PS1_OUT="${JRX_PS1_OUT:-${JB_PS1_OUT:-}}"
 unset JRX_PS1_OUT JB_PS1_OUT # jb-compat: both names, so no child sees it
-
-# All src/ libs; fetched together so relative inter-source calls resolve.
-_JBS_LIBS=(
-	datetime environment file format
-	function-template logging match network path
-	pkg toml windows jbx-shell
-)
 
 # ---- bootstrap.toml ------------------------------------------------------------
 
@@ -1275,9 +1312,11 @@ _head_ok() {
 	local url="${1}"
 	local code
 	_curl_tls_init
-	code=$(curl -sSL "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" --proto '=https' --tlsv1.2 --max-time 5 \
+	_curl_redir_init "${url}"
+	code=$(curl -sSL "${_CURL_REDIR[@]+"${_CURL_REDIR[@]}"}" "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" --proto '=https' --tlsv1.2 --max-time 5 \
 		-o /dev/null -w '%{http_code}' --head "${url}" 2>/dev/null)
-	[[ ${code} == "200" || ${code} == "301" || ${code} == "302" ]]
+	[[ ${code} == "200" ]] ||
+		[[ ${#_CURL_REDIR[@]} -eq 0 && (${code} == "301" || ${code} == "302") ]]
 }
 
 # _ns_base NS -- the base URL of a built-in namespace, else of one of the
@@ -1331,6 +1370,15 @@ _resolve_ns() {
 		_err "unknown namespace '${ns}'; known: $(_ns_known) (add one: just-runit ns add NAME BASE)"
 	if [[ ${ns} == just-runit ]]; then
 		# just-runit uses the co-fetch mechanism; return internal marker.
+		echo "jbs:${name}"
+		return
+	fi
+
+	# 0. just-runit's own scripts, by their short names. The aliases.toml
+	# that lists them is a file on the site like any other, so it does not
+	# get to say where a script this jrx can check comes from.
+	if [[ ${ns} == "${_JB_DEFAULT_NS}" ]] && _jbs_ships "${name}.sh"; then
+		_log "resolved '${name}' as just-runit's own script"
 		echo "jbs:${name}"
 		return
 	fi
@@ -1787,6 +1835,18 @@ _curl_tls_init() {
 	fi
 }
 
+# _curl_redir_init URL -- the redirect options for fetching URL, in
+# _CURL_REDIR. The org's own pages never redirect, so one there is a mistake
+# or an attack, and is refused: `--max-redirs 0` with -L makes curl fail (47).
+# Dropping -L would not: --fail lets a 3xx through, and curl then saves the
+# redirect's page as the script. Anyone else's URL may redirect, over https.
+_curl_redir_init() {
+	_CURL_REDIR=()
+	if [[ ${1} == "${_JB_DEFAULT_BASE}/"* ]]; then
+		_CURL_REDIR=(--max-redirs 0)
+	fi
+}
+
 # _curl_get URL DEST -- the one bounded, fail-closed download every fetch
 # makes: --fail, so an HTTP error is a failure and no error body reaches DEST,
 # and the probed retry flags above, so a transient blip is retried a bounded
@@ -1795,7 +1855,8 @@ _curl_tls_init() {
 _curl_get() {
 	_curl_retry_opts_init
 	_curl_tls_init
-	curl -sSL --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
+	_curl_redir_init "${1}"
+	curl -sSL "${_CURL_REDIR[@]+"${_CURL_REDIR[@]}"}" --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
 		"${_CURL_RETRY_OPTS[@]}" --connect-timeout 30 \
 		-o "${2}" "${1}"
 }
@@ -1818,41 +1879,107 @@ _fetch_to() {
 
 # ---- acquire script ---------------------------------------------------------
 
-# For just-runit scripts, all src/ libs are co-fetched into cache/jbs/ so
-# that relative inter-source calls (e.g. logging.sh -> format.sh) resolve.
-#
-# Under -n the bundle goes to jbs/ inside main's per-run directory instead,
-# which starts empty, so it is always fetched fresh: the siblings still
-# resolve beside the script, and main's EXIT trap removes them. This path is
-# taken before _acquire's own -n branch, so it ignored -n and wrote, or
-# reused, the cached bundle (just-bashit#122).
-_acquire_jbs() {
-	local lib="${1}"
-	local jbs_dir="${_CACHE_DIR}/jbs"
-	[[ ${OPT_NO_CACHE} -eq 1 ]] && jbs_dir="${_NO_CACHE_DIR}/jbs"
-	mkdir -p "${jbs_dir}"
+# _jbs_name URL -- the just-runit script URL names, or nothing. The site serves
+# them under jbs/, and the installers at its root as well; get-jb.* is the
+# installers' old name (just-bashit#308). At the root anything else is an
+# ordinary script. Under jbs/ there is nothing but this package.
+_jbs_name() {
+	local rest="${1#"${_JB_DEFAULT_BASE}"/}" name
+	[[ ${rest} != "${1}" ]] || return 0
+	name="${rest##*/}"
+	[[ ${name} != get-jb.* ]] || name="get-jrx.${name##*.}"
+	if [[ ${rest} == jbs/* ]] || { [[ ${rest} != */* ]] && _jbs_ships "${name}"; }; then
+		printf '%s\n' "${name}"
+	fi
+}
 
-	local needs_fetch=0
-	local dest="${jbs_dir}/${lib}.sh"
+# _jbs_ships NAME -- is NAME one of this release's scripts?
+_jbs_ships() { [[ $'\n'"${_JBS_SUMS}"$'\n' == *"  ${1}"$'\n'* ]]; }
 
-	[[ ${OPT_REFRESH} -eq 1 ]] && needs_fetch=1
-	[[ ! -f ${dest} ]] && needs_fetch=1
-	! _cache_valid "${dest}" && needs_fetch=1
-
-	if [[ ${needs_fetch} -eq 1 ]]; then
-		_log "fetching all jbs libs to ${jbs_dir}"
-		for l in "${_JBS_LIBS[@]}"; do
-			_fetch_to "${_JBS_BASE}/${l}.sh" "${jbs_dir}/${l}.sh"
-		done
-		# fetch the target itself when it is not one of the core libs
-		if ! printf '%s\n' "${_JBS_LIBS[@]}" | grep -x -- "${lib}" >/dev/null; then
-			_fetch_to "${_JBS_BASE}/${lib}.sh" "${dest}"
-		fi
+# _jbs_ok DIR -- does DIR hold every script of this release, unchanged? One
+# process for all of them, so it is checked on every run, not once per fetch.
+_jbs_ok() (
+	cd "${1}" 2>/dev/null || exit 1
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum -c - <<<"${_JBS_SUMS}" >/dev/null 2>&1
 	else
-		_log "cache hit: ${dest}"
+		shasum -a 256 -c - <<<"${_JBS_SUMS}" >/dev/null 2>&1
+	fi
+)
+
+# _jbs_first_bad DIR -- the first script in DIR that is missing or changed.
+_jbs_first_bad() {
+	local want name
+	while IFS=' ' read -r want name; do
+		if [[ ! -f "${1}/${name}" || $(_sha256 <"${1}/${name}") != "${want}" ]]; then
+			printf '%s\n' "${name}"
+			return
+		fi
+	done <<<"${_JBS_SUMS}"
+}
+
+# _jbs_fetch DIR -- fill DIR with this release's scripts: the copies beside
+# this file when they are the right ones (a PyPI install or a checkout has
+# them), else from the site, in one curl call over one connection. Exits
+# through _err, naming the file, unless every one matches _JBS_SUMS.
+_jbs_fetch() {
+	local dir="${1}" here name want
+	local -a args=() names=()
+	while IFS=' ' read -r want name; do names+=("${name}"); done <<<"${_JBS_SUMS}"
+
+	here="$(dirname "${BASH_SOURCE[0]}")"
+	if _jbs_ok "${here}"; then
+		_log "using the scripts beside ${BASH_SOURCE[0]}"
+		for name in "${names[@]}"; do cp "${here}/${name}" "${dir}/${name}"; done
+		return
 	fi
 
-	echo "${dest}"
+	_log "fetching just-runit ${_VERSION}'s scripts from ${_JBS_BASE}"
+	for name in "${names[@]}"; do
+		args+=(-o "${dir}/${name}" "${_JBS_BASE}/${name}")
+	done
+	_curl_retry_opts_init
+	_curl_tls_init
+	_curl_redir_init "${_JBS_BASE}/"
+	# --fail-early: without it curl reports the last file's outcome only.
+	curl -sSL "${_CURL_REDIR[@]+"${_CURL_REDIR[@]}"}" --fail --fail-early --proto '=https' --tlsv1.2 \
+		"${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" "${_CURL_RETRY_OPTS[@]}" \
+		--connect-timeout 30 "${args[@]}" ||
+		_err "fetch failed (no usable response from ${_JBS_BASE})"
+	_jbs_ok "${dir}" ||
+		_err "${_JBS_BASE}/$(_jbs_first_bad "${dir}") is not the file just-runit ${_VERSION} was released with (sha256 mismatch); nothing was run"
+}
+
+# _acquire_jbs NAME -- the path of just-runit's own script NAME. All of them
+# are kept in one folder, so that `source "${_SCRIPT_DIR}/X.sh"` and
+# setup-system's other files resolve beside it, and all are checked against
+# _JBS_SUMS each time. The TTL does not apply: a release's scripts never
+# change. Under -n the folder is main's per-run directory, which starts empty.
+#
+# They are fetched into a folder beside the final one and moved into place, so
+# an interrupted or refused fetch leaves nothing a later run could pick up.
+_acquire_jbs() {
+	local name="${1}" root="${_CACHE_DIR}/jbs" dir new
+	[[ ${name} == *.sh || ${name} == *.ps1 ]] || name="${name}.sh"
+	_jbs_ships "${name}" ||
+		_err "just-runit ${_VERSION} has no script '${name}'"
+	[[ ${OPT_NO_CACHE} -eq 1 ]] && root="${_NO_CACHE_DIR}/jbs"
+	dir="${root}/v${_VERSION}"
+
+	if [[ ${OPT_REFRESH} -eq 0 ]] && _jbs_ok "${dir}"; then
+		_log "cache hit: ${dir}/${name}"
+	else
+		mkdir -p "${root}"
+		new=$(mktemp -d "${root}/.new.XXXXXX")
+		# This runs in a $(...) subshell, so the trap is this fetch's own.
+		# shellcheck disable=SC2064
+		trap "rm -rf '${new}'" EXIT
+		_jbs_fetch "${new}"
+		rm -rf "${dir}"
+		mv "${new}" "${dir}"
+	fi
+
+	echo "${dir}/${name}"
 }
 
 _acquire() {
@@ -1863,12 +1990,12 @@ _acquire() {
 		return
 	fi
 
-	# Scripts fetched directly from _JBS_BASE need their sibling libs available
-	# at ${_SCRIPT_DIR}/ (where _SCRIPT_DIR = dirname of the cached file).
-	# Route through _acquire_jbs so all libs land together in cache/jbs/.
-	if [[ ${url} == "${_JBS_BASE}/"* ]]; then
-		local _lib="${url#"${_JBS_BASE}"/}"
-		_acquire_jbs "${_lib%.sh}"
+	# One of just-runit's own, named by its URL (an alias does): run it as
+	# what it is, checked and beside its libraries.
+	local own
+	own=$(_jbs_name "${url}")
+	if [[ -n ${own} ]]; then
+		_acquire_jbs "${own}"
 		return
 	fi
 
@@ -1890,39 +2017,7 @@ _acquire() {
 		fi
 	fi
 
-	# A just-runit script the org serves outside _JBS_BASE runs only beside
-	# its libraries, which a lone fetch never brings. The org root keeps a
-	# byte-identical copy of install-deps.sh for anyone who hardcoded its URL
-	# (just-buildit.github.io mirror.yml); fetched by itself it dies on its
-	# first line, `source "${_SCRIPT_DIR}/toml.sh"` (just-bashit#164). So a
-	# script there that sources one of _JBS_LIBS from its own directory is
-	# run as what it is, through the co-fetch, from _JBS_BASE. Scoped to the
-	# org's own pages: a script elsewhere is its author's, and jrx does not
-	# second-guess its layout.
-	local rest="${url#"${_JB_DEFAULT_BASE}"/}"
-	if [[ ${url} == "${_JB_DEFAULT_BASE}/"*.sh && ${rest} != */* ]] &&
-		_sources_jbs_lib "${file}"; then
-		_log "${url} is a just-runit script; co-fetching it from ${_JBS_BASE}"
-		_acquire_jbs "${rest%.sh}"
-		return
-	fi
-
 	echo "${file}"
-}
-
-# _sources_jbs_lib FILE -- does FILE source one of _JBS_LIBS from a directory
-# variable, as `source "${_SCRIPT_DIR}/toml.sh"`? That is how a just-runit
-# script reaches the siblings it is shipped beside.
-_sources_jbs_lib() {
-	local line lib
-	local re='^[[:space:]]*(source|\.)[[:space:]]+"\$\{[A-Za-z_][A-Za-z0-9_]*\}/([A-Za-z0-9_-]+)\.sh"'
-	while IFS= read -r line || [[ -n ${line} ]]; do
-		[[ ${line} =~ ${re} ]] || continue
-		for lib in "${_JBS_LIBS[@]}"; do
-			[[ ${BASH_REMATCH[2]} == "${lib}" ]] && return 0
-		done
-	done <"${1}"
-	return 1
 }
 
 # ---- checksum ---------------------------------------------------------------

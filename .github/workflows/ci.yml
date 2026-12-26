@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Parses as GNU make, with the config surface unset
         # The file must FAIL cleanly when a required command variable is
@@ -1186,7 +1186,7 @@ jobs:
       contents: read
       actions: read  # the Pages build's run, by commit
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Serving matches the repo
         if: github.ref == 'refs/heads/main'
@@ -1205,7 +1205,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Every script parses
         run: |
@@ -1312,8 +1312,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: mypy
@@ -1366,8 +1366,8 @@ jobs:
           - { python: "3.9", os: ubuntu-24.04 }
           - { python: "3.13", os: ubuntu-latest }
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Doctests
@@ -1398,7 +1398,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Without it, there is no MSVC environment
         run: |
           if command -v cl.exe || [ -n "${VSCMD_ARG_TGT_ARCH:-}" ]; then
@@ -1463,7 +1463,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Without it, there is no MSVC environment
         run: |
           if ((Get-Command cl.exe -ErrorAction SilentlyContinue) -or
@@ -1550,7 +1550,7 @@ jobs:
             "git version 2.25."*) ;;
             *) echo "::error::expected git 2.25, got $(git --version)"; exit 1 ;;
           esac
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: test_std_modes on the old git
         # The workspace is owned by the runner's uid, not this container's
         # root: without safe.directory git refuses it (exit 128) and the
@@ -1568,7 +1568,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: standard-check under the system shell and make
         run: |
           # A leg that drifted to a newer shell would pass and prove nothing.
@@ -1591,7 +1591,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python -I scripts/served-scripts.py check
 
   ci-passed:

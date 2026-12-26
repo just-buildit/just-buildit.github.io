@@ -218,7 +218,11 @@ class Fakes(unittest.TestCase):
 
 class ReleaseWatch(Fakes):
     def watch(
-        self, jobs: dict[str, int], *, workflow: bool = True
+        self,
+        jobs: dict[str, int],
+        *,
+        workflow: bool = True,
+        publish: str = "queued",
     ) -> subprocess.CompletedProcess[str]:
         """Run the watch over one in-progress run.
 
@@ -259,7 +263,7 @@ class ReleaseWatch(Fakes):
                     + [
                         {
                             "name": "publish",
-                            "status": "queued",
+                            "status": publish,
                             "conclusion": None,
                             "startedAt": None,
                         }
@@ -303,6 +307,13 @@ class ReleaseWatch(Fakes):
             f"?ref={SHA}",
             self.log.read_text().splitlines(),
         )
+
+    def test_a_job_that_needs_approval_says_so_and_where(self) -> None:
+        url = f"https://github.com/{REPO}/actions/runs/{RUN}"
+        r = self.watch({"build": 3}, publish="waiting")
+        self.assertIn(f"publish: WAITING FOR YOUR APPROVAL: {url}", r.stdout)
+        self.assertFalse(self.cancelled(), r.stdout)
+        self.assertNotIn("APPROVAL", self.watch({"build": 3}).stdout)
 
     # The case from the issues: the verify job, polling by design.
     def test_verify_job_40m_into_its_75m_timeout_is_not_cancelled(

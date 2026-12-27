@@ -13,8 +13,9 @@ IFS=$'\n\t'
 # ---- defaults ---------------------------------------------------------------
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
+_JBS_CACHE_DIR="${_CACHE_DIR}/jbs" # just-runit's own scripts
 _ME="$(basename "$0")"
-_VERSION="0.26.2"
+_VERSION="0.27.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -35,7 +36,7 @@ _JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
 # `make script-sums`; `make lint` fails when a script changed and this did not.
 # just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
 # script-sums: begin
-_JBS_SUMS='72b27cfd94be407585d9d4e9fc23047268f501a8c79559961bd3ae1591b49b7d  get-jrx.ps1
+_JBS_SUMS='0ddefd063dd7940522193a0f44d007218b6afb53d4989ea525a3bd8e32c64f7e  get-jrx.ps1
 d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.ps1
 55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
 462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89  profile-template.ps1
@@ -51,16 +52,16 @@ e617e82899eb2189c88e8e829fa3ad626fb381209de7a91684e94e6b4ab992db  environment.sh
 b738f3edc2c1d91188a50781079b9231582a7c68b38b4f667800b1acd7b86d23  file.sh
 a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
-4026717fbe98daf5293131763c1ddefc1efc1418677c034bf1d8634597011295  get-jrx.sh
+8fdd497aaae99500d835cb9880eeea6868f5ba2c474405f40fcb9e5bc72e4e31  get-jrx.sh
 7100f342c4610659145c23ec53c5d4b7df09be947d932a465f13c801d1825734  inspect.sh
 08fdb00495095ca998e698f0fc79bc61433af0da8054d9a3c049281f429e9b8c  install-deps.sh
 b7a217dc98ea9faad1fa56ecfac8db4703425b1911ae00296e1cbefe678a147a  jbx-shell.sh
-380b7c5b1a28e5f80eb82eca6a63837f8d34d235b0d9817b5bec43d2588bdadc  logging.sh
+b4f15028db403042b56f3052ea2329be384fbdab112ff0c84b5113608180d345  logging.sh
 41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh
 3646cc6c03d0e3caba1b302a342ba1632cd0ef83d4e0d2ccb2e86022873f7171  match.sh
 ab067562db9a1cd23a590f9396c3d73924b70294a93da5915027b912447555e2  network.sh
 08051f8bb228e11cfa08f7c2a94f9153d0c3813e2bbe8389c22e22eba8489aec  path.sh
-7be9b28fcef81850971d6960b27482800ae2bf48db63d6540531208dd14c6c33  pkg.sh
+6711ef6dd52635eabf10bd6b0a5587898f73c65f3adbba3f425523a5b21c6956  pkg.sh
 1f37ea540c62e21e411fe8529367e7c971724c4533ed384132f95dcaf6533cf4  profile-template.sh
 e398d935c0e8f56366f752255c070dedff41d7eeb8c5764643a64f29e11a8257  runner-host.sh
 80d7b84be602c81812872c6236458800d21c2aed921c976c1c22fe848bc01080  setup-system.sh
@@ -895,10 +896,12 @@ if [[ ${_ME} == "just-runit" ]]; then
 				echo "cleared ${_CACHE_DIR}/jbs"
 				;;
 			*)
-				# Treat arg as a URL — remove its cache entry.
+				# Treat arg as a URL — remove its cache entry. Its hash is
+				# not part of the URL.
+				_CACHE_TARGET="${_CACHE_TARGET%%#*}"
 				_key=$(printf '%s' "${_CACHE_TARGET}" | _sha256)
 				_removed=0
-				for _f in "${_CACHE_DIR}/${_key}".{sh,py,ps1} "${_CACHE_DIR}/${_key}".meta; do
+				for _f in "${_CACHE_DIR}"/{,no-verify/}"${_key}"{,-pinned}.{sh,py,ps1,meta}; do
 					[[ -f ${_f} ]] && {
 						rm -f "${_f}"
 						_removed=1
@@ -965,7 +968,9 @@ if [[ ${_ME} == "just-runit" ]]; then
 		fi
 		printf '  reading %s\n' "${_toml}"
 		# Extract all source = "..." values from [tools.*] sections.
-		mapfile -t _sources < <(_tool_sources "${_toml}")
+		# Not mapfile: macOS's bash is 3.2.
+		_sources=()
+		while IFS= read -r _src; do _sources+=("${_src}"); done < <(_tool_sources "${_toml}")
 		if [[ ${#_sources[@]} -eq 0 ]]; then
 			echo "${_ME}: no [tools.*] entries with source in ${_toml}"
 			exit 0
@@ -980,12 +985,12 @@ if [[ ${_ME} == "just-runit" ]]; then
 		# (just-bashit#117).
 		for _src in "${_sources[@]}"; do
 			printf '  -> %s ' "${_src}"
-			if "${_runner}" "${_install_opts[@]+"${_install_opts[@]}"}" \
-				-f "${_src}" >/dev/null 2>&1; then
+			if _why=$("${_runner}" "${_install_opts[@]+"${_install_opts[@]}"}" \
+				-f "${_src}" 2>&1 >/dev/null); then
 				printf 'ok\n'
 				((_ok++)) || true
 			else
-				printf 'failed\n' >&2
+				printf 'failed\n%s\n' "${_why}" >&2
 				((_fail++)) || true
 			fi
 		done
@@ -1048,6 +1053,7 @@ OPT_LIST=0
 OPT_FETCH=0
 OPT_TTL="${_DEFAULT_TTL}"
 OPT_CHECKSUM=""
+_PINNED=0 # 1 once a SHA-256 for SPEC is known
 OPT_NO_VERIFY=0
 _CURL_TLS=()
 OPT_PASS=()
@@ -1097,6 +1103,10 @@ read -r -d '' HELP <<-EOF || true
 	${_ns_help}
 	  Add your own: just-runit ns add NAME BASE
 
+	  SPEC#sha256=HASH runs only the file with that hash. Without one, a
+	  redirect to another host is refused. JRX_REQUIRE_HASH=1 refuses any
+	  script that has neither a hash nor a full commit.
+
 	Options:
 	  -k HASH      verify before running: sha256:HASH or md5:HASH
 	  -l           list the functions SPEC defines; run nothing
@@ -1117,7 +1127,7 @@ read -r -d '' HELP <<-EOF || true
 	  jrx just-runit:datetime iso-8601-basic
 	  jrx -l just-runit:logging
 	  jrx gh:user/repo/tool.sh@v2.1.0 setup
-	  jrx -k sha256:HASH https://example.com/tool.sh
+	  jrx https://example.com/tool.sh#sha256=HASH
 
 	More: https://just-buildit.github.io/just-runit/just-runit/
 	just-runit also has commands (install, cache, secret, ns): just-runit -h
@@ -1196,6 +1206,10 @@ shift "$((OPTIND - 1))"
 
 if [[ ${OPT_NO_VERIFY} -eq 1 ]]; then
 	_CURL_TLS=(--insecure)
+	# A cache of its own: a run that checks TLS must not find what one that
+	# did not has fetched. just-runit's own scripts have hashes, so they
+	# keep theirs.
+	_CACHE_DIR+="/no-verify"
 	echo "${_ME}: warning: --no-verify: TLS certificates are not checked" >&2
 fi
 
@@ -1666,7 +1680,8 @@ _ps1_handoff() {
 # Each layout was measured against live repositories (just-bashit#136):
 #   github     raw.githubusercontent.com/O/R/REF/PATH, or HOST/O/R/raw/REF/PATH
 #   gitlab     HOST/GROUP/.../PROJECT/-/raw/REF/PATH (nested groups)
-#   gitea      HOST/O/R/raw/REF/PATH (Gitea, Forgejo, Codeberg)
+#   gitea      HOST/O/R/raw/REF/PATH (Gitea, Forgejo, Codeberg); a full
+#              commit is raw/commit/REF
 #   bitbucket  bitbucket.org/O/R/raw/REF/PATH (Cloud only)
 #
 # Prints the raw HTTPS URL, which then goes through the ordinary fetch, so
@@ -1750,7 +1765,11 @@ _resolve_repo() {
 		fi
 		;;
 	gitlab) echo "https://${authority}/${project}/-/raw/${ref}/${path}" ;;
-	gitea) echo "https://${authority}/${project}/raw/${ref}/${path}" ;;
+	gitea)
+		# A bare ref is looked up as a branch first, so a full commit says so.
+		[[ ! ${ref} =~ ^[0-9a-f]{40}$ ]] || ref="commit/${ref}"
+		echo "https://${authority}/${project}/raw/${ref}/${path}"
+		;;
 	bitbucket)
 		[[ ${host} == bitbucket.org ]] ||
 			_err "only Bitbucket Cloud (bitbucket.org) is supported: Server/Data Center serves raw files on another layout"
@@ -1887,6 +1906,23 @@ _curl_redir_init() {
 	fi
 }
 
+# _lower TEXT -- in lower case. Not ${1,,}: macOS's bash is 3.2.
+_lower() { printf '%s' "${1}" | tr '[:upper:]' '[:lower:]'; }
+
+# _landed_ok URL LANDED -- may a fetch of URL end at LANDED? Not at another
+# host, unless SPEC has a hash (_PINNED): then what arrives is checked, and
+# where from does not matter. GitHub serves its own release files from
+# githubusercontent.com, so that one is not another host.
+_landed_ok() {
+	local from="${1#https://}" to="${2#https://}"
+	from="${from%%/*}" to="${to%%/*}"
+	from=$(_lower "${from}") to=$(_lower "${to}")
+	[[ ${_PINNED} -eq 1 || ${from} == "${to}" ]] && return
+	[[ ${from} == github.com && ${to} == *.githubusercontent.com ]] && return
+	echo "${_ME}: ${1} redirects to ${to}; nothing was kept. Use the final URL, or add its hash: URL#sha256=HASH" >&2
+	return 1
+}
+
 # _curl_get URL DEST -- the one bounded, fail-closed download every fetch
 # makes: --fail, so an HTTP error is a failure and no error body reaches DEST,
 # and the probed retry flags above, so a transient blip is retried a bounded
@@ -1896,9 +1932,16 @@ _curl_get() {
 	_curl_retry_opts_init
 	_curl_tls_init
 	_curl_redir_init "${1}"
-	curl -sSL "${_CURL_REDIR[@]+"${_CURL_REDIR[@]}"}" --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
+	local landed
+	# --globoff: curl would read {a,b} in a URL as two URLs, and say where
+	# only the first one ended.
+	landed=$(curl -sSL --globoff "${_CURL_REDIR[@]+"${_CURL_REDIR[@]}"}" --fail --proto '=https' --tlsv1.2 "${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" \
 		"${_CURL_RETRY_OPTS[@]}" --connect-timeout 30 \
-		-o "${2}" "${1}"
+		-w '%{url_effective}' -o "${2}" "${1}") || return
+	if ! _landed_ok "${1}" "${landed}"; then
+		rm -f "${2}"
+		return 47
+	fi
 }
 
 _fetch_to() {
@@ -1999,7 +2042,7 @@ _jbs_fetch() {
 # They are fetched into a folder beside the final one and moved into place, so
 # an interrupted or refused fetch leaves nothing a later run could pick up.
 _acquire_jbs() {
-	local name="${1}" root="${_CACHE_DIR}/jbs" dir new
+	local name="${1}" root="${_JBS_CACHE_DIR}" dir new
 	[[ ${name} == *.sh || ${name} == *.ps1 ]] || name="${name}.sh"
 	_jbs_ships "${name}" ||
 		_err "just-runit ${_VERSION} has no script '${name}'"
@@ -2050,6 +2093,10 @@ _acquire() {
 	else
 		mkdir -p "${_CACHE_DIR}"
 		file=$(_cache_path "${url}")
+		# A place of its own: with a hash, a file may come from another host
+		# or turn out to be the wrong one, and a run without a hash must not
+		# find it.
+		[[ ${_PINNED} -eq 0 ]] || file="${file%.*}-pinned.${file##*.}"
 		if [[ ${OPT_REFRESH} -eq 1 ]] || ! _cache_valid "${file}"; then
 			_fetch_to "${url}" "${file}"
 		else
@@ -2061,6 +2108,33 @@ _acquire() {
 }
 
 # ---- checksum ---------------------------------------------------------------
+
+# _pin_of SPEC -- the hash in SPEC's `#sha256=HASH`, or nothing. A fragment is
+# never sent to a server, so a jrx from before this fetches the same file and
+# does not check it. Any other fragment is refused: a mistyped one must not
+# read as "no hash".
+_pin_of() {
+	[[ ${1} == *'#'* ]] || return 0
+	[[ ${1#*#} =~ ^sha256=([0-9a-fA-F]{64})$ ]] ||
+		_err "'#${1#*#}' is not '#sha256=' and 64 hex digits"
+	printf 'sha256:%s\n' "$(_lower "${BASH_REMATCH[1]}")"
+}
+
+# _at_commit URL -- does URL name a file at a full commit, on a host where the
+# commit decides the content? Only the public forges: another host may serve
+# anything under a path that looks the same. Only plain characters, and no
+# `..`: curl folds `COMMIT/../main` before it asks, and `?` ends the path.
+_at_commit() {
+	local sha='[0-9a-f]{40}'
+	[[ ${1} =~ ^https://[A-Za-z0-9._~/@+-]+$ && ! ${1} =~ /\.\.?(/|$) ]] || return
+	# Codeberg looks a bare ref up as a branch first, and whether Bitbucket
+	# does is not known, so it is not here.
+	# GitLab projects nest, so the ref is after the FIRST /-/: a later one
+	# is a folder in the repository.
+	[[ ${1} =~ ^https://raw\.githubusercontent\.com/[^/]+/[^/]+/${sha}/ ||
+		${1%%/-/*} == https://gitlab.com/?* && ${1#*/-/} =~ ^raw/${sha}/ ||
+		${1} =~ ^https://codeberg\.org/[^/]+/[^/]+/raw/commit/${sha}/ ]]
+}
 
 _verify() {
 	local file="${1}" spec="${2}"
@@ -2895,7 +2969,7 @@ print('\n'.join(names))
 PYEOF
 		return
 	fi
-	local -A seen=()
+	local seen=$'\n' # one file per line; not -A: macOS's bash is 3.2
 	local -a names=()
 	local bad=""
 	if ! _list_defs "${script}"; then
@@ -2907,7 +2981,7 @@ PYEOF
 }
 
 # _list_defs FILE -- add the functions FILE defines to _list_fns's names[],
-# then those of each file it sources, once each (seen[]). On a FILE that
+# then those of each file it sources, once each (seen). On a FILE that
 # _scan_defs cannot read, set _list_fns's bad to "LINE<TAB>WHY" and fail.
 #
 # A sourced file is found by reading its argument, never by evaluating
@@ -2919,7 +2993,7 @@ PYEOF
 # running the expansion that names it.
 _list_defs() {
 	local file="${1}" out kind a b lib arg
-	seen["${file}"]=1
+	seen+="${file}"$'\n'
 	if ! out=$(_scan_defs "${file}"); then
 		bad="${out##*E$'\t'}"
 		return 1
@@ -2939,7 +3013,7 @@ _list_defs() {
 				echo "${_ME}: -l: not listing what line ${a} of ${file}" \
 					"sources (${b:-a word spanning lines}): found only by" \
 					"running the script" >&2
-			elif [[ -z ${seen["${lib}"]:-} ]] && ! _list_defs "${lib}"; then
+			elif [[ ${seen} != *$'\n'"${lib}"$'\n'* ]] && ! _list_defs "${lib}"; then
 				echo "${_ME}: -l: not listing ${lib}, sourced at line ${a}" \
 					"of ${file}: it cannot be read" >&2
 			fi
@@ -2982,6 +3056,8 @@ _run_python() {
 	_log "using uv run"
 	if [[ ${OPT_CLEAN} -eq 1 ]]; then
 		local env_pairs=("HOME=${HOME}" "TERM=${TERM:-}" "PATH=${PATH}")
+		# A jrx the script runs is to be as strict as this one.
+		[[ -z ${JRX_REQUIRE_HASH:-} ]] || env_pairs+=("JRX_REQUIRE_HASH=${JRX_REQUIRE_HASH}")
 		local v
 		for v in "${OPT_PASS[@]+"${OPT_PASS[@]}"}"; do
 			env_pairs+=("${v}=${!v:-}")
@@ -3036,6 +3112,8 @@ _run() {
 
 	if [[ ${OPT_CLEAN} -eq 1 ]]; then
 		local env_pairs=("HOME=${HOME}" "TERM=${TERM:-}" "PATH=${PATH}")
+		# A jrx the script runs is to be as strict as this one.
+		[[ -z ${JRX_REQUIRE_HASH:-} ]] || env_pairs+=("JRX_REQUIRE_HASH=${JRX_REQUIRE_HASH}")
 		local v
 		for v in "${OPT_PASS[@]+"${OPT_PASS[@]}"}"; do
 			env_pairs+=("${v}=${!v:-}")
@@ -3062,6 +3140,17 @@ if [[ ${OPT_NO_CACHE} -eq 1 ]]; then
 	trap 'rm -rf "${_NO_CACHE_DIR}"' EXIT
 fi
 
+# The hashes SCRIPT must have: -k's, and one written in SPEC or in the alias
+# SPEC names. All of them, so an alias's hash is not waived by the caller's.
+_SUMS=()
+[[ -z ${OPT_CHECKSUM} ]] || _SUMS+=("${OPT_CHECKSUM}")
+_pin=$(_pin_of "${RAW_SPEC}")
+[[ -z ${_pin} ]] || _SUMS+=("${_pin}")
+RAW_SPEC="${RAW_SPEC%%#*}"
+# Whether the caller gave one, before the alias's is added.
+_OWN_SUM=0
+[[ " ${_SUMS[*]+"${_SUMS[*]}"}" != *sha256:* ]] || _OWN_SUM=1
+
 URL=""
 _PS1=0
 if [[ -n ${_PS1_OUT} && ${OPT_LIST} -eq 0 && ${OPT_FETCH} -eq 0 &&
@@ -3070,12 +3159,69 @@ if [[ -n ${_PS1_OUT} && ${OPT_LIST} -eq 0 && ${OPT_FETCH} -eq 0 &&
 	[[ -n ${URL} ]] && _PS1=1
 fi
 [[ -n ${URL} ]] || URL=$(_resolve "${RAW_SPEC}")
+_pin=$(_pin_of "${URL}")
+[[ -z ${_pin} ]] || _SUMS+=("${_pin}")
+URL="${URL%%#*}"
 _log "resolved: ${URL}"
+
+# Only now: the aliases.toml that _resolve reads is not what a hash is of.
+# md5 does not count, since two files can be made to share one.
+[[ " ${_SUMS[*]+"${_SUMS[*]}"}" != *sha256:* ]] || _PINNED=1
+
+# _require_hash -- JRX_REQUIRE_HASH: refuse SPEC unless the caller fixed what
+# it runs. A short name is looked up in its namespace's aliases.toml, whose
+# owner can change the script and the hash there together, so that hash (or
+# commit) counts only when the list is itself at a full commit. And a commit
+# is only a name, which --no-verify lets any server answer to.
+_require_hash() {
+	local list="" ours
+	[[ ${_OWN_SUM} -eq 0 ]] || return 0
+	# Which of just-runit's own scripts, if any. Those are checked, but WHICH
+	# one a short name runs is still the list's word.
+	ours=$(_jbs_name "${URL}")
+	if [[ ${URL} == jbs:* ]]; then
+		ours="${URL#jbs:}"
+		[[ ${ours} == *.* ]] || ours+=.sh
+	fi
+	case "${RAW_SPEC}" in
+	*://* | gh:*) ;;
+	just-runit:* | just-bashit:*) return 0 ;;
+	*:*) list="$(_ns_base "${RAW_SPEC%%:*}")/aliases.toml" ;;
+	*)
+		# just-runit's own script of that very name. Judged by what it
+		# resolved to: a .ps1 one, and any name from PowerShell, was
+		# looked up in the list too.
+		if [[ ${ours} == "${RAW_SPEC}.sh" || ${ours} == "${RAW_SPEC}.ps1" ]]; then
+			return 0
+		fi
+		list="$(_ns_base "${_JB_DEFAULT_NS}")/aliases.toml"
+		;;
+	esac
+	[[ -z ${ours} || -n ${list} ]] || return 0
+	[[ ${OPT_NO_VERIFY} -eq 0 ]] ||
+		_err "with --no-verify, JRX_REQUIRE_HASH takes only a hash; add it: ${RAW_SPEC}#sha256=HASH"
+	if [[ -n ${list} ]] && ! _at_commit "${list}"; then
+		_err "${RAW_SPEC} is looked up in ${list}, which can change, and JRX_REQUIRE_HASH is set; add the hash yourself: ${RAW_SPEC}#sha256=HASH"
+	fi
+	[[ -n ${ours} || ${_PINNED} -eq 1 ]] || _at_commit "${URL}" ||
+		_err "${URL} has no hash and JRX_REQUIRE_HASH is set; add #sha256=HASH, or name a full commit"
+}
+[[ ${JRX_REQUIRE_HASH:-0} == 0 ]] || _require_hash
 
 SCRIPT=$(_acquire "${URL}")
 _log "script: ${SCRIPT}"
 
-[[ -n ${OPT_CHECKSUM} ]] && _verify "${SCRIPT}" "${OPT_CHECKSUM}"
+_verify_all() {
+	local sum
+	for sum in "${_SUMS[@]+"${_SUMS[@]}"}"; do _verify "${SCRIPT}" "${sum}"; done
+}
+# A cached copy may be from before the hash was changed: fetch once more
+# before calling it a mismatch.
+if [[ ${OPT_REFRESH} -eq 0 && ${OPT_NO_CACHE} -eq 0 ]] && ! (_verify_all) 2>/dev/null; then
+	OPT_REFRESH=1
+	SCRIPT=$(_acquire "${URL}")
+fi
+_verify_all
 
 # Before anything reads the script as code: -l below sources it.
 if [[ ${OPT_FETCH} -eq 1 ]]; then

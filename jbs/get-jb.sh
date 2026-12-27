@@ -179,7 +179,7 @@ _jb_install() {
 	# directory is setup-system's PREFIX, spelled the same way; a test holds
 	# the two spellings equal. Fails soft: without it, runs ask for a new
 	# shell, as they always did.
-	local jb_conf="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit}}"
+	local jb_conf="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-runit}}"
 	local jbx_sh="${jb_conf}/jbx-shell.sh"
 	mkdir -p "${jb_conf}"
 	# Through the jrx just installed, which checks it.

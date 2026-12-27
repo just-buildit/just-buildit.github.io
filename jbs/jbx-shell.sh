@@ -41,14 +41,14 @@
 # bashrc.sh sources it in every later shell.                                 #
 #                                                                            #
 # Example:                                                                   #
-#   . ~/.local/share/just-bashit/jbx-shell.sh                                #
+#   . ~/.config/just-runit/jbx-shell.sh                                      #
 #   jrx setup-system          # "jrx: applied to this shell: ..."            #
 # ############################################################################
 
 # Where setup-system leaves the marker. One derivation, read by both sides:
 # setup-system calls jb_reload_marker too (it sources this file).
 jb_reload_marker() {
-	printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/just-bashit/reload"
+	printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/just-runit/reload"
 }
 
 # _jbx_call NAME [ARGS...] -- run the installed NAME with the handshake.

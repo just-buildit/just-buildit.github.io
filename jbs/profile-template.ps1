@@ -29,7 +29,7 @@
     Install for every host (console, VS Code, ISE) for this user.
 
 .EXAMPLE
-    '. "$HOME/.config/just-bashit/profile.ps1"' | Add-Content $PROFILE.CurrentUserAllHosts
+    '. "$HOME/.config/just-runit/profile.ps1"' | Add-Content $PROFILE.CurrentUserAllHosts
 
     Dot-source it instead, which is what the bash side does: the template
     stays updatable in one place and $PROFILE holds one line.

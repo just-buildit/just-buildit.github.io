@@ -22,9 +22,14 @@ ORG="${JRX_RUNNER_ORG:-${JB_RUNNER_ORG:-just-buildit}}"
 # The org each slot registers to, in slot order: one org serves every slot,
 # two give one slot each. ORG is what a slot's own subshell sets from this.
 ORGS="${JRX_RUNNER_ORGS:-${JB_RUNNER_ORGS:-${ORG}}}"
+# _dir_of NEW OLD -- NEW, or OLD (its place up to 0.25) while only that one
+# is there. A token is never moved for you: a running daemon reads it.
+_dir_of() {
+	if [[ ! -e $1 && -e $2 ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
 # JRX_RUNNER_ORG's PAT. A fine-grained PAT has one resource owner, so each
 # other org has its own, token.<org> beside this file (see _token_file).
-TOKEN_FILE="${JRX_RUNNER_TOKEN_FILE:-${JB_RUNNER_TOKEN_FILE:-${HOME}/.config/jb-runner/token}}"
+TOKEN_FILE="${JRX_RUNNER_TOKEN_FILE:-${JB_RUNNER_TOKEN_FILE:-$(_dir_of "${HOME}/.config/just-runit/runner" "${HOME}/.config/jb-runner")/token}}"
 TOKEN_ORG="${ORG}"
 # Pinned by digest: `latest` is rebuilt upstream, and an image that changes
 # under a CI fleet is a build that changes for no reason in the diff.
@@ -68,7 +73,8 @@ TRUSTED_UID="${JRX_RUNNER_TRUSTED_UID:-${JB_RUNNER_TRUSTED_UID:-0}}"
 HOST_TAG="${JRX_RUNNER_HOST_TAG:-${JB_RUNNER_HOST_TAG:-$(hostname -s | tr '[:upper:]' '[:lower:]')}}"
 # Held by `run` and `image`, which must not overlap: a second `run` sweeps
 # the first one's live VM as stale, and `image` renames the image under a
-# clone in progress.
+# clone in progress. The name is an old one, and stays: a daemon has its path
+# from the day it was installed, and two names would be two locks.
 LOCK_DIR="${JRX_RUNNER_LOCK:-${JB_RUNNER_LOCK:-${HOME}/.local/state/jb-runner.lock}}"
 # The name of a `just-runit secret` holding this account's login keychain
 # password, or empty to leave the keychain alone. A VM needs that keychain
@@ -78,8 +84,8 @@ KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 DAEMON_LABEL="io.github.just-buildit.runner-host"
 DAEMON_PLIST="${JRX_RUNNER_PLIST:-${JB_RUNNER_PLIST:-/Library/LaunchDaemons/${DAEMON_LABEL}.plist}}"
-INSTALL_DIR="${JRX_RUNNER_INSTALL_DIR:-${JB_RUNNER_INSTALL_DIR:-${HOME}/.local/libexec/jb-runner}}"
-LOG_FILE="${JRX_RUNNER_LOG:-${JB_RUNNER_LOG:-${HOME}/Library/Logs/jb-runner.log}}"
+INSTALL_DIR="${JRX_RUNNER_INSTALL_DIR:-${JB_RUNNER_INSTALL_DIR:-${HOME}/.local/libexec/just-runit}}"
+LOG_FILE="${JRX_RUNNER_LOG:-${JB_RUNNER_LOG:-${HOME}/Library/Logs/just-runit-runner.log}}"
 
 DRY_RUN=0
 ONCE=0
@@ -120,7 +126,7 @@ read -r -d '' HELP <<-'EOF' || true
 	                        one org serves every slot [JRX_RUNNER_ORG]
 	  JRX_RUNNER_TOKEN_FILE  JRX_RUNNER_ORG's fine-grained PAT, org
 	                        "Self-hosted runners: Read and write"
-	                        [~/.config/jb-runner/token]; any other org's is
+	                        [~/.config/just-runit/runner/token]; any other org's is
 	                        token.<org> in the same directory
 	  JRX_RUNNER_BASE        Tart base image, pinned by digest
 	  JRX_RUNNER_IMAGE       the clean image's local name [jb-base]
@@ -901,6 +907,12 @@ cmd_install() {
 	_run sudo install -m 644 -o root -g wheel "${tmp}" "${DAEMON_PLIST}"
 	_run sudo launchctl bootstrap system "${DAEMON_PLIST}"
 	rm -f "${tmp}"
+	# The copy an install up to 0.25 ran from; nothing runs it now.
+	local old="${HOME}/.local/libexec/jb-runner"
+	if [[ ${INSTALL_DIR} != "${old}" && -f ${old}/runner-host.sh ]]; then
+		_run rm -f "${old}/runner-host.sh"
+		_run rmdir "${old}" || :
+	fi
 	_say "Done. Log: ${LOG_FILE}"
 }
 

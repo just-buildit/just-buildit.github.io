@@ -6,7 +6,7 @@
     `just-runit secret`. No bash.
 
 .DESCRIPTION
-    Stores a secret encrypted under %LOCALAPPDATA%\jb\secrets\NAME.dpapi,
+    Stores a secret encrypted under %LOCALAPPDATA%\just-runit\secrets\NAME.dpapi,
     NAME.gpg or NAME.age and hands it to one command, so a token no longer sits in a
     plaintext file or a profile that exports it to every process.
 
@@ -41,15 +41,15 @@
                                      Re-encrypt with another backend.
       rekey [NAME...]                Re-encrypt to the current recipients.
 
-    Files. The store is %LOCALAPPDATA%\jb\secrets (JRX_SECRETS_DIR), one
+    Files. The store is %LOCALAPPDATA%\just-runit\secrets (JRX_SECRETS_DIR), one
     NAME.gpg or NAME.age per secret; the extension IS the backend. The config
-    is %APPDATA%\jb\secrets\recipients (JRX_SECRETS_CONFIG), one `KEY VALUE`
+    is %APPDATA%\just-runit\secrets\recipients (JRX_SECRETS_CONFIG), one `KEY VALUE`
     per line, `#` starting a comment, in the bash tool's format:
 
         gpg 0123456789ABCDEF0123456789ABCDEF01234567
         age age1qyqszqgpqyqszqgp...
         age ~\.ssh\id_ed25519.pub
-        identity ~\.config\jb\age.key
+        identity ~\.config\just-runit\age.key
         default_backend age
 
     A gpg value is a full fingerprint; an age value is a recipient or an
@@ -102,14 +102,38 @@ function Write-JbSecretError {
 
 # --- places ------------------------------------------------------------------
 
+function Get-JbSecretPlace {
+    <#
+    .SYNOPSIS
+        Base\just-runit\Rest, or Base\jb\Rest, its place up to 0.25, while
+        only that one is there. Nothing is moved: an older just-runit on the
+        same machine would no longer find it.
+    #>
+    param([Parameter(Mandatory)][string]$Base, [Parameter(Mandatory)][string]$Rest)
+    $new = Join-Path (Join-Path $Base 'just-runit') $Rest
+    $old = Join-Path (Join-Path $Base 'jb') $Rest
+    if (-not (Test-Path -LiteralPath $new) -and (Test-Path -LiteralPath $old)) { return $old }
+    $new
+}
+
+function Write-JbSecretBoth {
+    <# .SYNOPSIS Say so when an old place is there beside the new one: it is not read. #>
+    foreach ($place in (Get-JbSecretDir), (Get-JbSecretConfig)) {
+        $old = $place -replace '([\\/])just-runit([\\/]secrets([\\/]recipients)?)$', '$1jb$2'
+        if ($old -ne $place -and (Test-Path -LiteralPath $place) -and (Test-Path -LiteralPath $old)) {
+            [Console]::Error.WriteLine("secret: warning: using $place; $old is there too and is not read")
+        }
+    }
+}
+
 function Get-JbSecretDir {
     if ($(if ($env:JRX_SECRETS_DIR) { $env:JRX_SECRETS_DIR } else { $env:JB_SECRETS_DIR })) { return $(if ($env:JRX_SECRETS_DIR) { $env:JRX_SECRETS_DIR } else { $env:JB_SECRETS_DIR }) }
-    Join-Path $env:LOCALAPPDATA 'jb\secrets'
+    Get-JbSecretPlace -Base $env:LOCALAPPDATA -Rest 'secrets'
 }
 
 function Get-JbSecretConfig {
     if ($(if ($env:JRX_SECRETS_CONFIG) { $env:JRX_SECRETS_CONFIG } else { $env:JB_SECRETS_CONFIG })) { return $(if ($env:JRX_SECRETS_CONFIG) { $env:JRX_SECRETS_CONFIG } else { $env:JB_SECRETS_CONFIG }) }
-    Join-Path $env:APPDATA 'jb\secrets\recipients'
+    Get-JbSecretPlace -Base $env:APPDATA -Rest (Join-Path 'secrets' 'recipients')
 }
 
 function Test-JbAbsolute {
@@ -777,6 +801,7 @@ function Invoke-JbSecret {
     param([string[]]$Arguments)
     $cmd = if ($Arguments) { $Arguments[0] } else { '' }
     $rest = @($Arguments | Select-Object -Skip 1)
+    if ($cmd -in 'set', 'get', 'run', 'list', 'rm', 'migrate', 'rekey') { Write-JbSecretBoth }
     switch ($cmd) {
         'set' { Invoke-JbSecretSet $rest }
         'get' { Invoke-JbSecretGet $rest }

@@ -6,7 +6,7 @@
 # ############################################################################
 # Environment for EVERY shell — login, non-login, interactive and NOT.       #
 #                                                                            #
-# Installed by setup-system to ~/.config/just-bashit/profile.sh and sourced  #
+# Installed by setup-system to ~/.config/just-runit/profile.sh and sourced   #
 # from ~/.profile (and ~/.bash_profile when that file exists).               #
 #                                                                            #
 # Why this file exists separately from bashrc.sh:                            #
@@ -232,9 +232,13 @@ _jb_ssh_agent() {
 		chmod 700 "${_jb_rt}" 2>/dev/null || true
 	fi
 
+	# An agent a release up to 0.25 started is adopted while it lives: it
+	# holds the user's keys.
 	SSH_AUTH_SOCK="${_jb_rt}/just-bashit-agent.sock"
 	export SSH_AUTH_SOCK
-	_jb_env="${_jb_rt}/just-bashit-agent.env"
+	_jb_agent_live && return 0
+	SSH_AUTH_SOCK="${_jb_rt}/just-runit-agent.sock"
+	_jb_env="${_jb_rt}/just-runit-agent.env"
 	unset _jb_rt
 
 	# A socket left by an earlier login may still have a live agent behind

@@ -399,7 +399,7 @@ _vs_requires() {
 		_vs_id_ok "$1" "$2" vs_requires "${_r}" || return 1
 		printf '%s\n' "${_r}"
 	done < <(printf '%s\n' "${CONTENT}" |
-		toml_get_array "$1" "winget.\"$2\"" vs_requires)
+		toml-get-array "$1" "winget.\"$2\"" vs_requires)
 }
 
 # ---------------------------------------------------------------------------
@@ -419,14 +419,14 @@ _vs_requires() {
 # reads the same keys.
 # ---------------------------------------------------------------------------
 
-# Every record of the deps file (toml.sh's toml_records), read once, by
+# Every record of the deps file (toml.sh's toml-records), read once, by
 # _winget_records_load: the arch keys are found by listing a package
 # table's keys, which no single-key reader can do.
 _WINGET_RECORDS=""
 _WINGET_RECORDS_READ=0
 _winget_records_load() {
 	[ "${_WINGET_RECORDS_READ}" -eq 0 ] || return 0
-	_WINGET_RECORDS="$(printf '%s\n' "${CONTENT}" | toml_records)" || return 1
+	_WINGET_RECORDS="$(printf '%s\n' "${CONTENT}" | toml-records)" || return 1
 	_WINGET_RECORDS_READ=1
 }
 
@@ -1104,11 +1104,11 @@ fi
 
 # Resolve groups: explicit -g > [tools.install-deps].groups in toml > all.
 if [[ ${GROUPS_EXPLICIT} -eq 0 ]]; then
-	_toml_g=$(printf '%s\n' "${CONTENT}" | toml_get_tool_groups "install-deps")
+	_toml_g=$(printf '%s\n' "${CONTENT}" | toml-get-tool-groups "install-deps")
 	if [[ -n "${_toml_g}" ]]; then
 		GROUPS_STR="${_toml_g}"
 	else
-		GROUPS_STR=$(printf '%s\n' "${CONTENT}" | toml_discover_groups)
+		GROUPS_STR=$(printf '%s\n' "${CONTENT}" | toml-discover-groups)
 	fi
 fi
 
@@ -1135,7 +1135,7 @@ while IFS= read -r _group; do
 
 	_cmd=()
 	while IFS= read -r _c; do _cmd+=("${_c}"); done \
-		< <(printf '%s\n' "${CONTENT}" | toml_get_cmd "${_group}" "${SECTION}")
+		< <(printf '%s\n' "${CONTENT}" | toml-get-cmd "${_group}" "${SECTION}")
 
 	if [ "${#_cmd[@]}" -gt 0 ]; then
 		_any=1
@@ -1156,7 +1156,7 @@ while IFS= read -r _group; do
 
 	_pkgs=()
 	while IFS= read -r _p; do _pkgs+=("${_p}"); done \
-		< <(printf '%s\n' "${CONTENT}" | toml_get_packages "${_group}" "${SECTION}")
+		< <(printf '%s\n' "${CONTENT}" | toml-get-packages "${_group}" "${SECTION}")
 	[ "${#_pkgs[@]}" -eq 0 ] && continue
 	_any=1
 	(

@@ -153,7 +153,7 @@ function Read-JbToml {
     .PARAMETER Strict
         Throw on a line that is neither a header nor KEY = VALUE, on an
         array of tables, and on an array that never closes, naming the line,
-        as toml.sh's toml_records refuses them. Without it such lines are
+        as toml.sh's toml-records refuses them. Without it such lines are
         skipped, as install-deps has always read a manifest.
     .EXAMPLE
         Read-JbToml -Text "[dev.apt]`npackages = ['git']"
@@ -228,7 +228,7 @@ function Get-JbTomlArray {
         An array value from a document: nothing when the table or key is
         absent, never an error.
     .DESCRIPTION
-        Absent is not an error here because toml.sh's toml_get_array is the
+        Absent is not an error here because toml.sh's toml-get-array is the
         same: a repo declares [dev.apt] and not [dev.pacman], and "no
         packages for this manager" is an answer.
     .EXAMPLE

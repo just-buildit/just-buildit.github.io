@@ -78,7 +78,9 @@ ASSUME_YES=0
 STEPS_STR=""
 STEPS_EXPLICIT=0
 SKIP_STR=""
-PREFIX="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit}}"
+PREFIX="${JRX_CONFIG_DIR:-${JB_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME}/.config}/just-runit}}"
+# The default PREFIX up to 0.25; step_shell moves it over (_old_config_copy).
+_OLD_PREFIX="${XDG_CONFIG_HOME:-${HOME}/.config}/just-bashit"
 KEY_NAME=""
 SSHD_GITHUB_USER=""
 SSHD_ALLOW=""
@@ -123,7 +125,7 @@ read -r -d '' HELP <<-'EOF' || true
 	          them again, nothing moves; PowerShell gets jrx from the
 	          local profile instead. -x folders leaves them alone.
 	  shell  Install the opinionated bash configuration to
-	          ~/.config/just-bashit/{bashrc,profile}.sh and add one source
+	          ~/.config/just-runit/{bashrc,profile}.sh and add one source
 	          line to ~/.bashrc and ~/.profile. Your files stay yours.
 	  ssh     Ensure ~/.ssh permissions and an ed25519 key named after this
 	          host; print the public key to register with GitHub.
@@ -160,7 +162,7 @@ read -r -d '' HELP <<-'EOF' || true
 	                             default set), e.g. -s shell,ssh
 	  -x / --skip STEPS          Comma-separated steps to leave out.
 	       --prefix DIR          Config directory to install into
-	                             (default: ~/.config/just-bashit).
+	                             (default: ~/.config/just-runit).
 	       --key-name NAME       ssh key filename (default: this hostname).
 	       --github-user NAME    sshd: authorize github.com/NAME.keys
 	                             (default: the account gh is signed in to).
@@ -172,10 +174,10 @@ read -r -d '' HELP <<-'EOF' || true
 	                             a new one admits any. Windows only.
 	       --os-upgrade-no-pass  Also let this user upgrade the OS packages
 	                             with no password, and nothing else: writes
-	                             a root-owned /usr/local/sbin/jb-os-upgrade
+	                             a root-owned /usr/local/sbin/jrx-os-upgrade
 	                             (no arguments, never reboots) and a sudoers
 	                             rule for exactly that. For unattended
-	                             upgrades (sudo -n jb-os-upgrade). Linux.
+	                             upgrades (sudo -n jrx-os-upgrade). Linux.
 	       --template [PATH]     Write the bashrc template to PATH (or stdout).
 	       --template-profile [PATH]
 	                             Write the profile template to PATH (or stdout).
@@ -489,14 +491,45 @@ _install_file() {
 	_run chmod 0644 "${dest}"
 }
 
+# _swap_line FILE OLD NEW — NEW once, where the first of the two was, and the
+# comment _source_line put above it under its new name; every other line as
+# it was. Written through FILE, not renamed over it, so a
+# symlinked startup file stays a link and keeps its mode.
+_swap_line() {
+	local file="$1" old="$2" new="$3" l done=0 out=""
+	while IFS= read -r l || [[ -n ${l} ]]; do
+		if [[ ${l} == "${old}" || ${l} == "${new}" ]]; then
+			[[ ${done} -eq 0 ]] || continue
+			done=1
+			l="${new}"
+		elif [[ ${l} == '# just-bashit — configuration installed by setup-system' ]]; then
+			l='# just-runit — configuration installed by setup-system'
+		fi
+		out+="${l}"$'\n'
+	done <"${file}"
+	printf '%s' "${out}" >"${file}"
+}
+
 # ---------------------------------------------------------------------------
-# _source_line FILE LINE — ensure FILE contains LINE exactly once.
+# _source_line FILE LINE [OLD] — ensure FILE contains LINE exactly once.
 #
 # add-line (file.sh) does the idempotent append; this adds the dry-run path
-# and a comment above the line on first write.
+# and a comment above the line on first write. When FILE holds OLD, LINE takes
+# its place, so what the user put before and after it keeps its order.
 # ---------------------------------------------------------------------------
 _source_line() {
-	local file="$1" line="$2"
+	local file="$1" line="$2" old="${3:-}"
+	if [[ -n ${old} && -r ${file} ]] && grep -qxF "${old}" "${file}"; then
+		_reload_because "${file##*/} now sources just-runit"
+		if [[ ${DRY_RUN} -eq 1 ]]; then
+			_info "would change in ${file}: ${old}"
+			_info "    to: ${line}"
+			return 0
+		fi
+		_swap_line "${file}" "${old}" "${line}"
+		_info "source line updated in ${file}"
+		return 0
+	fi
 	if [[ -r ${file} ]] && grep -qxF "${line}" "${file}"; then
 		_info "already sourced from ${file}"
 		return 0
@@ -1229,13 +1262,16 @@ step_certs() {
 # NOPASSWD. A rule naming the package manager instead would also pass
 # `pacman -U <any package>`, which is root for anyone holding the account.
 #
+# Up to 0.25 both files were called jb-os-upgrade. Those are left alone:
+# whatever calls `sudo -n jb-os-upgrade` today goes on working.
+#
 # The rule is checked with visudo before it is installed, and the result is
 # verified by asking sudo, not assumed: a sudoers without the sudoers.d
 # include would take the file and ignore it.
 # ---------------------------------------------------------------------------
 _OSUP_ROOT="${JRX_OSUP_ROOT:-${JB_OSUP_ROOT:-}}"
-_OSUP_BIN=/usr/local/sbin/jb-os-upgrade
-_OSUP_RULE=/etc/sudoers.d/jb-os-upgrade
+_OSUP_BIN=/usr/local/sbin/jrx-os-upgrade
+_OSUP_RULE=/etc/sudoers.d/jrx-os-upgrade
 
 # _osup_cmd PM -- the non-interactive full upgrade for a package manager,
 # one command per line; fails for one with nothing to do here (brew needs
@@ -1260,14 +1296,14 @@ _osup_cmd() {
 _osup_script() {
 	cat <<-EOF
 		#!/bin/sh
-		# jb-os-upgrade -- written by just-runit setup-system
+		# jrx-os-upgrade -- written by just-runit setup-system
 		# --os-upgrade-no-pass. Upgrades the OS packages ($1),
 		# non-interactively. Never reboots. Takes no arguments.
 		set -eu
 		PATH=/usr/sbin:/usr/bin:/sbin:/bin
 		export PATH
 		if [ \$# -ne 0 ]; then
-		    echo "jb-os-upgrade takes no arguments" >&2
+		    echo "jrx-os-upgrade takes no arguments" >&2
 		    exit 2
 		fi
 	EOF
@@ -1309,7 +1345,7 @@ _os_upgrade_nopass() {
 	user="$(id -un)"
 	bin="${_OSUP_ROOT}${_OSUP_BIN}"
 	rule="${_OSUP_ROOT}${_OSUP_RULE}"
-	tmp="$(mktemp -d "${TMPDIR:-/tmp}/jb-os-upgrade.XXXXXX")"
+	tmp="$(mktemp -d "${TMPDIR:-/tmp}/jrx-os-upgrade.XXXXXX")"
 	_osup_script "${pm}" >"${tmp}/bin"
 	printf '%s ALL=(root) NOPASSWD: %s ""\n' "${user}" "${_OSUP_BIN}" >"${tmp}/rule"
 
@@ -1325,7 +1361,7 @@ _os_upgrade_nopass() {
 	_sudo_init
 	if [[ ${DRY_RUN} -eq 1 ]]; then
 		_info "would allow ${user}: sudo -n ${_OSUP_BIN} (${pm})"
-		_priv install -m 0755 "<jb-os-upgrade for ${pm}>" "${bin}"
+		_priv install -m 0755 "<jrx-os-upgrade for ${pm}>" "${bin}"
 		_priv install -m 0440 "<${user} NOPASSWD: ${_OSUP_BIN}>" "${rule}"
 		rm -rf "${tmp}"
 		_result "os-upgrade-no-pass: ok (dry run)"
@@ -1371,6 +1407,66 @@ step_folders() {
 	fi
 }
 
+# _old_config_copy / _old_config_drop — move ~/.config/just-bashit, the
+# default directory up to 0.25, to PREFIX. In two halves around the rest of
+# the step, so a run that stops anywhere leaves a shell that starts: first
+# the old files are copied beside the new ones, then the startup files are
+# pointed at them, and only then does an old file go, each one only when its
+# new copy is there. A drop-in that differs from one of the same name in
+# PREFIX, and any file setup-system did not put there, stays where it is.
+_OLD_CONFIG_FILES=(bashrc.sh bashrc.sh.bak profile.sh profile.sh.bak jbx-shell.sh jbx-shell.sh.bak)
+_old_config_copy() {
+	local f name
+	_info "moving ${_OLD_PREFIX} to ${PREFIX}"
+	for name in "${_OLD_CONFIG_FILES[@]}"; do
+		f="${_OLD_PREFIX}/${name}"
+		if [[ -f ${f} && ! -e "${PREFIX}/${name}" ]]; then
+			_run cp -p "${f}" "${PREFIX}/${name}"
+		fi
+	done
+	for f in "${_OLD_PREFIX}/bashrc.d/"*; do
+		[[ -e ${f} || -L ${f} ]] || continue
+		name="${f##*/}"
+		if [[ ! -e "${PREFIX}/bashrc.d/${name}" && ! -L "${PREFIX}/bashrc.d/${name}" ]]; then
+			_run cp -pRP "${f}" "${PREFIX}/bashrc.d/${name}"
+		elif ! cmp -s "${f}" "${PREFIX}/bashrc.d/${name}"; then
+			_warn "bashrc.d/${name} differs in the two directories: ${PREFIX} is used, the other stays at ${f}"
+		fi
+	done
+}
+
+_old_config_drop() {
+	local f name old_state="${XDG_STATE_HOME:-${HOME}/.local/state}/just-bashit"
+	if [[ ${DRY_RUN} -eq 1 ]]; then
+		_info "would remove from ${_OLD_PREFIX} what was moved"
+		return 0
+	fi
+	for f in .bashrc .bash_profile .bash_login .profile .zprofile .zshrc .zshenv; do
+		if grep -qE '^[^#]*just-bashit/(bashrc|profile|jbx-shell)\.sh' "${HOME}/${f}" 2>/dev/null; then
+			_warn "${HOME}/${f} still names ${_OLD_PREFIX}: kept. Change it to just-runit and re-run"
+			return 0
+		fi
+	done
+	for name in "${_OLD_CONFIG_FILES[@]}"; do
+		[[ ! -e "${PREFIX}/${name}" ]] || rm -f "${_OLD_PREFIX}/${name}"
+	done
+	for f in "${_OLD_PREFIX}/bashrc.d/"*; do
+		if [[ -f ${f} ]] && cmp -s "${f}" "${PREFIX}/bashrc.d/${f##*/}"; then rm -f "${f}"; fi
+	done
+	# The jrx function's old marker directory, unless the function that ran
+	# this is an old one, which reads the marker there when this exits.
+	if [[ "${JRX_RELOAD_MARKER:-${JB_RELOAD_MARKER:-}}" != "${old_state}/"* ]]; then
+		rm -f "${old_state}/reload"
+		rmdir "${old_state}" 2>/dev/null || true
+	fi
+	rmdir "${_OLD_PREFIX}/bashrc.d" 2>/dev/null || true
+	if rmdir "${_OLD_PREFIX}" 2>/dev/null; then
+		_info "removed ${_OLD_PREFIX}"
+	else
+		_warn "${_OLD_PREFIX} still holds files that are not setup-system's: left as they are"
+	fi
+}
+
 # shell — the bashrc/profile templates plus their one-line hooks.
 step_shell() {
 	_head "shell — bash configuration"
@@ -1380,7 +1476,10 @@ step_shell() {
 
 	_run mkdir -p "${PREFIX}" "${PREFIX}/bashrc.d"
 
-	local src_bashrc src_profile
+	local src_bashrc src_profile old=0
+	if [[ ${PREFIX} == "${_OLD_PREFIX%/*}/just-runit" && -d ${_OLD_PREFIX} && ! -L ${_OLD_PREFIX} ]]; then
+		old=1
+	fi
 	src_bashrc="$(_asset bashrc-template.sh)" || {
 		_result "shell:   failed (template unavailable)"
 		return 0
@@ -1390,6 +1489,7 @@ step_shell() {
 		return 0
 	}
 
+	[[ ${old} -eq 0 ]] || _old_config_copy
 	_install_file "${src_bashrc}" "${bashrc}"
 	_install_file "${src_profile}" "${profile}"
 
@@ -1413,18 +1513,26 @@ step_shell() {
 		rc_path="${bashrc}"
 		pf_path="${profile}"
 	fi
+	# The same lines as releases up to 0.25 wrote them.
+	local rc_old="" pf_old=""
+	if [[ ${PREFIX} == "${_OLD_PREFIX%/*}/just-runit" ]]; then
+		rc_old="${rc_path%/just-runit/*}/just-bashit/bashrc.sh"
+		rc_old="if [ -r \"${rc_old}\" ]; then . \"${rc_old}\"; fi"
+		pf_old="${pf_path%/just-runit/*}/just-bashit/profile.sh"
+		pf_old="if [ -r \"${pf_old}\" ]; then . \"${pf_old}\"; fi"
+	fi
 
 	_source_line "${HOME}/.bashrc" \
-		"if [ -r \"${rc_path}\" ]; then . \"${rc_path}\"; fi"
+		"if [ -r \"${rc_path}\" ]; then . \"${rc_path}\"; fi" "${rc_old}"
 
 	# ~/.profile covers login shells everywhere; bash prefers ~/.bash_profile
 	# and ignores ~/.profile entirely when that file exists, which is the
 	# default on macOS — so keep both in step when both are present.
 	_source_line "${HOME}/.profile" \
-		"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi"
+		"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi" "${pf_old}"
 	if [[ -f "${HOME}/.bash_profile" ]]; then
 		_source_line "${HOME}/.bash_profile" \
-			"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi"
+			"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi" "${pf_old}"
 	fi
 	# zsh reads neither of those, and it is macOS's login shell: a Terminal
 	# window there would get none of profile.sh (PATH, Homebrew, XDG). The
@@ -1432,9 +1540,10 @@ step_shell() {
 	# and is not offered to zsh. Elsewhere only when a ~/.zprofile exists.
 	if _on_macos || [[ -f "${HOME}/.zprofile" ]]; then
 		_source_line "${HOME}/.zprofile" \
-			"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi"
+			"if [ -r \"${pf_path}\" ]; then . \"${pf_path}\"; fi" "${pf_old}"
 	fi
 
+	[[ ${old} -eq 0 ]] || _old_config_drop
 	_info "customise by adding *.sh to ${PREFIX}/bashrc.d/"
 	_result "shell:   ok (${PREFIX})"
 }
@@ -1531,7 +1640,7 @@ _baseline_report_rows() {
 
 			while IFS= read -r v; do rows+=("cmd ${v}"); done < <(
 				printf '%s\n' "${_BASELINE_TOML}" |
-					toml_get_array baseline "${section}.\"${pkg}\"" provides
+					toml-get-array baseline "${section}.\"${pkg}\"" provides
 			)
 			# No table of its own: the package is its own command. A table
 			# naming nothing (ca-certificates) is a package with no row.
@@ -1543,7 +1652,7 @@ _baseline_report_rows() {
 				seen="${seen}${row} "
 				printf '%s\n' "${row}"
 			done
-		done < <(printf '%s\n' "${_BASELINE_TOML}" | toml_get_packages baseline "${section}")
+		done < <(printf '%s\n' "${_BASELINE_TOML}" | toml-get-packages baseline "${section}")
 	done < <(_baseline_sections)
 }
 
@@ -1702,8 +1811,11 @@ _macos_box_name() {
 
 # Markers around the github.com block _macos_github_identity owns in
 # ~/.ssh/config; everything outside them is the user's.
-_SSH_GH_BEGIN="# >>> just-bashit: github.com key (setup-system) >>>"
-_SSH_GH_END="# <<< just-bashit: github.com key (setup-system) <<<"
+_SSH_GH_BEGIN="# >>> just-runit: github.com key (setup-system) >>>"
+_SSH_GH_END="# <<< just-runit: github.com key (setup-system) <<<"
+# As releases up to 0.25 wrote them; such a block is replaced like our own.
+_SSH_GH_OLD_BEGIN="# >>> just-bashit: github.com key (setup-system) >>>"
+_SSH_GH_OLD_END="# <<< just-bashit: github.com key (setup-system) <<<"
 
 # _macos_github_identity KEY -- macOS: have ssh offer KEY to github.com
 # (#225). On Linux bashrc.sh loads host-named keys into the agent; a Mac's
@@ -1737,9 +1849,10 @@ _macos_github_identity() {
 	if [[ -f ${cfg} ]]; then
 		# Exit 3: a marker out of turn, or a begin never closed.
 		local rc=0
-		kept="$(awk -v b="${_SSH_GH_BEGIN}" -v e="${_SSH_GH_END}" '
-			$0 == b { if (skip) exit 3; skip = 1; next }
-			$0 == e { if (!skip) exit 3; skip = 0; next }
+		kept="$(awk -v b="${_SSH_GH_BEGIN}" -v e="${_SSH_GH_END}" \
+			-v ob="${_SSH_GH_OLD_BEGIN}" -v oe="${_SSH_GH_OLD_END}" '
+			$0 == b || $0 == ob { if (skip) exit 3; skip = 1; next }
+			$0 == e || $0 == oe { if (!skip) exit 3; skip = 0; next }
 			!skip
 			END { if (skip) exit 3 }' "${cfg}")" || rc=$?
 		if [[ ${rc} -eq 3 ]]; then
@@ -2906,7 +3019,7 @@ _machine_table() {
 # a flag has not. Exits on the first refusal, before any step has run.
 _machine_load() {
 	local file="$1" records t k kind v want where
-	records="$(toml_records <"${file}")" || {
+	records="$(toml-records <"${file}")" || {
 		echo "error: ${file} is not a bootstrap.toml this can read" >&2
 		exit 1
 	}
@@ -3054,7 +3167,7 @@ if [[ ${STEPS_EXPLICIT} -eq 0 ]]; then
 		while IFS= read -r _s; do
 			[[ -z ${_s} ]] && continue
 			_toml_steps="${_toml_steps:+${_toml_steps},}${_s}"
-		done < <(toml_get_array "tools" "setup-system" "steps" <"${_steps_toml}")
+		done < <(toml-get-array "tools" "setup-system" "steps" <"${_steps_toml}")
 	fi
 	if [[ -n ${_toml_steps} ]]; then
 		STEPS_STR="${_toml_steps}"

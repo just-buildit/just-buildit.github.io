@@ -37,8 +37,11 @@ set -euo pipefail
 IFS=$'\n\t'
 
 _UP_DIR="${JRX_UPDATE_PATH_DIR:-${JB_UPDATE_PATH_DIR:-${HOME}/.local/bin}}"
-_UP_BEGIN='# >>> just-bashit update-path >>>'
-_UP_END='# <<< just-bashit update-path <<<'
+_UP_BEGIN='# >>> just-runit update-path >>>'
+_UP_END='# <<< just-runit update-path <<<'
+# As releases up to 0.25 wrote them; _up_rc renames them in place.
+_UP_OLD_BEGIN='# >>> just-bashit update-path >>>'
+_UP_OLD_END='# <<< just-bashit update-path <<<'
 
 _up_say() { printf 'update-path: %s\n' "$*"; }
 
@@ -73,12 +76,25 @@ _up_covered() {
 		[[ ${line} == "${_UP_BEGIN}" ]] && return 0
 		[[ ${line} =~ ^[[:space:]]*# ]] && continue
 		if [[ ${line} == *"${name}"* ||
-			${line} == *just-bashit/bashrc.sh* ||
-			${line} == *just-runit/profile.sh* ]]; then
+			${line} =~ just-(runit|bashit)/(bashrc|profile)\.sh ]]; then
 			printf '%s: %s\n' "${n}" "${line}"
 			return 0
 		fi
 	done <"$1"
+}
+
+# _up_rename FILE -- the old markers' lines under their new names, every other
+# line as it was. Written through FILE, so a symlinked one stays a link.
+_up_rename() {
+	local l out=""
+	while IFS= read -r l || [[ -n ${l} ]]; do
+		case "${l}" in
+		"${_UP_OLD_BEGIN}") l="${_UP_BEGIN}" ;;
+		"${_UP_OLD_END}") l="${_UP_END}" ;;
+		esac
+		out+="${l}"$'\n'
+	done <"$1"
+	printf '%s' "${out}" >"$1"
 }
 
 # _up_rc FILE -- ensure FILE puts the directory on PATH; say what happened.
@@ -87,6 +103,11 @@ _up_rc() {
 	shown="$(_up_tilde "${file}")"
 	if [[ -f ${file} ]] && grep -qxF "${_UP_BEGIN}" "${file}"; then
 		_up_say "${shown}: already has the just-runit block -- unchanged"
+		return 0
+	fi
+	if [[ -f ${file} ]] && grep -qxF "${_UP_OLD_BEGIN}" "${file}"; then
+		_up_rename "${file}"
+		_up_say "${shown}: the block's markers now say just-runit"
 		return 0
 	fi
 	covered="$(_up_covered "${file}")"

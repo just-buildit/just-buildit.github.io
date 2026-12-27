@@ -5,14 +5,14 @@
 # ############################################################################
 # Opinionated, cross-distro interactive bash configuration.                  #
 #                                                                            #
-# Installed by setup-system to ~/.config/just-bashit/bashrc.sh and sourced   #
+# Installed by setup-system to ~/.config/just-runit/bashrc.sh and sourced    #
 # from ~/.bashrc by a single line, so your own ~/.bashrc stays yours.        #
 #                                                                            #
 # Everything here is interactive-only: readline binds, history, shell        #
 # options, aliases, prompt, completion. Exports belong in profile.sh, which  #
 # this file sources when a login shell has not already done so.              #
 #                                                                            #
-# Extend, don't edit: drop *.sh files in ~/.config/just-bashit/bashrc.d/ —   #
+# Extend, don't edit: drop *.sh files in ~/.config/just-runit/bashrc.d/ —    #
 # they are sourced last and survive re-running setup-system.                 #
 #                                                                            #
 # Opt-outs — set these before the source line in ~/.bashrc:                  #

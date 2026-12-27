@@ -25,19 +25,19 @@
 # docs/install-deps.md and the sections in template.toml — `every known
 # package manager is installable and documented` in test/install-deps.bats
 # derives the set from HERE and fails on any that disagrees, and its sibling
-# fails on a _do_install arm this array omits. toml_discover_groups's own
+# fails on a _do_install arm this array omits. toml-discover-groups's own
 # help below is prose about this array and is not gated.
 # ---------------------------------------------------------------------------
 TOML_KNOWN_PMS=(apt pacman brew dnf zypper apk winget)
 
 # ---------------------------------------------------------------------------
-# toml_strings
+# toml-strings
 # ---------------------------------------------------------------------------
-toml_strings() {
+toml-strings() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_strings TEXT
+		Usage: toml-strings TEXT
 
 		  Extract each double-quoted string value from TEXT, one per line.
 		  Strips surrounding whitespace and skips empty quoted strings.
@@ -49,8 +49,8 @@ toml_strings() {
 		  TEXT  Raw TOML fragment containing one or more double-quoted strings.
 
 		Examples:
-		  toml_strings '"curl", "wget"'   # prints: curl\nwget
-		  toml_strings '"a", "", "b"'     # prints: a\nb  (empty string skipped)
+		  toml-strings '"curl", "wget"'   # prints: curl\nwget
+		  toml-strings '"a", "", "b"'     # prints: a\nb  (empty string skipped)
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -80,13 +80,13 @@ toml_strings() {
 }
 
 # ---------------------------------------------------------------------------
-# toml_get_array
+# toml-get-array
 # ---------------------------------------------------------------------------
-toml_get_array() {
+toml-get-array() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_get_array GROUP SECTION KEY   (stdin: TOML content)
+		Usage: toml-get-array GROUP SECTION KEY   (stdin: TOML content)
 
 		  Print each value in KEY = [...] under [GROUP.SECTION], one per line.
 		  Handles both inline ( key = ["a","b"] ) and multiline array syntax.
@@ -101,7 +101,7 @@ toml_get_array() {
 		  KEY      The array key to extract (e.g. "packages", "cmd").
 
 		Examples:
-		  printf '[runtime.apt]\npackages = ["curl"]\n' | toml_get_array runtime apt packages
+		  printf '[runtime.apt]\npackages = ["curl"]\n' | toml-get-array runtime apt packages
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -140,17 +140,17 @@ toml_get_array() {
 			[[ "$line" != *\[* ]] && continue
 			rest="${line#*\[}"
 			if [[ "$rest" == *\]* ]]; then
-				toml_strings "${rest%%\]*}"
+				toml-strings "${rest%%\]*}"
 			else
 				in_array=1
-				toml_strings "$rest"
+				toml-strings "$rest"
 			fi
 		elif [[ $in_array -eq 1 ]]; then
 			if [[ "$line" == *\]* ]]; then
-				toml_strings "${line%%\]*}"
+				toml-strings "${line%%\]*}"
 				in_array=0
 			else
-				toml_strings "$line"
+				toml-strings "$line"
 			fi
 		fi
 	done
@@ -158,7 +158,7 @@ toml_get_array() {
 }
 
 # ---------------------------------------------------------------------------
-# toml_records
+# toml-records
 #
 # The general reader: every key of a TOML document, as records a caller can
 # validate and apply, where the readers above each answer one question about
@@ -237,11 +237,11 @@ _toml_header() {
 	printf '%s' "${out}$(_toml_trim "${seg}")"
 }
 
-toml_records() {
+toml-records() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_records   (stdin: TOML content)
+		Usage: toml-records   (stdin: TOML content)
 
 		  Print every key of the document, one record per line:
 
@@ -262,9 +262,9 @@ toml_records() {
 		  -h  Show this message and exit.
 
 		Examples:
-		  printf '[git]\n"pull.rebase" = "true"\n' | toml_records
+		  printf '[git]\n"pull.rebase" = "true"\n' | toml-records
 		  # git<TAB>pull.rebase<TAB>s<TAB>true
-		  printf '[setup]\nskip = ["pwsh", "claude"]\n' | toml_records
+		  printf '[setup]\nskip = ["pwsh", "claude"]\n' | toml-records
 		  # setup<TAB>skip<TAB>a<TAB>pwsh
 		  # setup<TAB>skip<TAB>a<TAB>claude
 	EOF
@@ -330,7 +330,7 @@ toml_records() {
 			while IFS= read -r el; do
 				printf '%s\t%s\ta\t%s\n' "${table}" "${key}" "${el}"
 				got=1
-			done < <(toml_strings "${inner}")
+			done < <(toml-strings "${inner}")
 			[[ ${got} -eq 1 ]] || printf '%s\t%s\te\t\n' "${table}" "${key}"
 		elif [[ ${value} == \"* || ${value} == \'* ]]; then
 			printf '%s\t%s\ts\t%s\n' "${table}" "${key}" "$(_toml_unquote "${value}")"
@@ -347,13 +347,13 @@ toml_records() {
 }
 
 # ---------------------------------------------------------------------------
-# toml_get_packages
+# toml-get-packages
 # ---------------------------------------------------------------------------
-toml_get_packages() {
+toml-get-packages() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_get_packages GROUP SECTION   (stdin: TOML content)
+		Usage: toml-get-packages GROUP SECTION   (stdin: TOML content)
 
 		  Print packages = [...] values from [GROUP.SECTION], one per line.
 		  Reads TOML content from stdin.
@@ -366,7 +366,7 @@ toml_get_packages() {
 		  SECTION  The package manager name (e.g. "apt", "pacman").
 
 		Examples:
-		  cat deps.toml | toml_get_packages runtime apt
+		  cat deps.toml | toml-get-packages runtime apt
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -385,18 +385,18 @@ toml_get_packages() {
 	done
 	shift "$((OPTIND - 1))"
 
-	toml_get_array "${1:-}" "${2:-}" "packages"
+	toml-get-array "${1:-}" "${2:-}" "packages"
 
 }
 
 # ---------------------------------------------------------------------------
-# toml_get_cmd
+# toml-get-cmd
 # ---------------------------------------------------------------------------
-toml_get_cmd() {
+toml-get-cmd() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_get_cmd GROUP SECTION   (stdin: TOML content)
+		Usage: toml-get-cmd GROUP SECTION   (stdin: TOML content)
 
 		  Print cmd = [...] values from [GROUP.SECTION], one per line.
 		  Reads TOML content from stdin.
@@ -409,7 +409,7 @@ toml_get_cmd() {
 		  SECTION  The package manager name (e.g. "apt", "pacman").
 
 		Examples:
-		  cat deps.toml | toml_get_cmd runtime apt
+		  cat deps.toml | toml-get-cmd runtime apt
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -428,18 +428,18 @@ toml_get_cmd() {
 	done
 	shift "$((OPTIND - 1))"
 
-	toml_get_array "${1:-}" "${2:-}" "cmd"
+	toml-get-array "${1:-}" "${2:-}" "cmd"
 
 }
 
 # ---------------------------------------------------------------------------
-# toml_get_tool_groups
+# toml-get-tool-groups
 # ---------------------------------------------------------------------------
-toml_get_tool_groups() {
+toml-get-tool-groups() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_get_tool_groups TOOL   (stdin: TOML content)
+		Usage: toml-get-tool-groups TOOL   (stdin: TOML content)
 
 		  Print comma-separated group names from [tools.TOOL].groups = [...].
 		  Prints nothing if the key is absent. Reads TOML content from stdin.
@@ -451,7 +451,7 @@ toml_get_tool_groups() {
 		  TOOL  The tool name as it appears in [tools.TOOL] (e.g. "install-deps").
 
 		Examples:
-		  cat bootstrap.toml | toml_get_tool_groups install-deps
+		  cat bootstrap.toml | toml-get-tool-groups install-deps
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -474,19 +474,19 @@ toml_get_tool_groups() {
 	while IFS= read -r g; do
 		[[ -z "$g" ]] && continue
 		out="${out:+${out},}${g}"
-	done < <(toml_get_array "tools" "$tool" "groups")
+	done < <(toml-get-array "tools" "$tool" "groups")
 	printf '%s' "$out"
 
 }
 
 # ---------------------------------------------------------------------------
-# toml_discover_groups
+# toml-discover-groups
 # ---------------------------------------------------------------------------
-toml_discover_groups() {
+toml-discover-groups() {
 
 	local HELP
 	IFS= read -r -d '' HELP <<-'EOF' || true
-		Usage: toml_discover_groups [PM ...]   (stdin: TOML content)
+		Usage: toml-discover-groups [PM ...]   (stdin: TOML content)
 
 		  Scan for [group.pm] headers where pm is a known package manager.
 		  Print comma-separated group names in file order, deduplicated.
@@ -502,8 +502,8 @@ toml_discover_groups() {
 		          apk winget.
 
 		Examples:
-		  cat deps.toml | toml_discover_groups
-		  cat deps.toml | toml_discover_groups apt pacman
+		  cat deps.toml | toml-discover-groups
+		  cat deps.toml | toml-discover-groups apt pacman
 	EOF
 
 	local OPTARG="" OPTIND=0
@@ -548,3 +548,15 @@ toml_discover_groups() {
 	printf '%s' "$out"
 
 }
+
+# ---------------------------------------------------------------------------
+# The names before every library function was spelled with a dash. Scripts
+# written for them keep working; new ones use the names above.
+# ---------------------------------------------------------------------------
+toml_strings() { toml-strings "$@"; }
+toml_get_array() { toml-get-array "$@"; }
+toml_get_packages() { toml-get-packages "$@"; }
+toml_get_cmd() { toml-get-cmd "$@"; }
+toml_get_tool_groups() { toml-get-tool-groups "$@"; }
+toml_discover_groups() { toml-discover-groups "$@"; }
+toml_records() { toml-records "$@"; }

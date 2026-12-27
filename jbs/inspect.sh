@@ -164,7 +164,7 @@ _do_inspect() {
 		# cmd sections: note the command; no versions to query.
 		local _cmd=()
 		while IFS= read -r _c; do _cmd+=("${_c}"); done \
-			< <(printf '%s\n' "${CONTENT}" | toml_get_cmd "${_group}" "${SECTION}")
+			< <(printf '%s\n' "${CONTENT}" | toml-get-cmd "${_group}" "${SECTION}")
 		if [ "${#_cmd[@]}" -gt 0 ]; then
 			printf '[%s.%s]\n' "${_group}" "${SECTION}"
 			(
@@ -178,7 +178,7 @@ _do_inspect() {
 
 		local _pkgs=()
 		while IFS= read -r _p; do _pkgs+=("${_p}"); done \
-			< <(printf '%s\n' "${CONTENT}" | toml_get_packages "${_group}" "${SECTION}")
+			< <(printf '%s\n' "${CONTENT}" | toml-get-packages "${_group}" "${SECTION}")
 		[ "${#_pkgs[@]}" -eq 0 ] && continue
 
 		printf '[%s.%s]\n' "${_group}" "${SECTION}"
@@ -233,11 +233,11 @@ else
 fi
 
 if [[ ${GROUPS_EXPLICIT} -eq 0 ]]; then
-	_toml_g=$(printf '%s\n' "${CONTENT}" | toml_get_tool_groups "inspect")
+	_toml_g=$(printf '%s\n' "${CONTENT}" | toml-get-tool-groups "inspect")
 	if [[ -n "${_toml_g}" ]]; then
 		GROUPS_STR="${_toml_g}"
 	else
-		GROUPS_STR=$(printf '%s\n' "${CONTENT}" | toml_discover_groups)
+		GROUPS_STR=$(printf '%s\n' "${CONTENT}" | toml-discover-groups)
 	fi
 fi
 

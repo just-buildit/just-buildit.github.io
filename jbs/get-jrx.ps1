@@ -16,7 +16,7 @@
          script itself runs in Windows PowerShell 5.1 on a bare machine, so
          it cannot assume it.
       2. Downloads just-runit.ps1 -- the native jrx -- from the same mirror
-         the scripts come from, to %LOCALAPPDATA%\just-bashit\.
+         the scripts come from, to %LOCALAPPDATA%\just-runit\.
       3. Writes jrx and just-runit FUNCTIONS into a marked block of the
          PowerShell profile, and defines them in this session too. Each is
          one line: it calls just-runit.ps1 with the arguments it was given.
@@ -69,7 +69,7 @@
                       file:// URL or a directory (tests)
                       (default https://just-buildit.github.io/jbs)
       JRX_RUNNER_DIR   where just-runit.ps1 is installed
-                      (default %LOCALAPPDATA%\just-bashit)
+                      (default %LOCALAPPDATA%\just-runit)
       JRX_WINGET       use this winget; empty means "no winget" (tests)
 
 .EXAMPLE
@@ -87,12 +87,12 @@
 
 # Every name below is removed again when the script finishes (see the end
 # of the file), because `irm | iex` defines them in the caller's session.
-# The markers keep the installer's old name on purpose: they are how a
-# re-run finds the block an earlier install wrote, and an existing profile
-# carries exactly these lines. Renaming them would leave every old block
-# in place and append a second one.
-$JbBlockBegin = '# >>> just-bashit get-jb.ps1 >>>'
-$JbBlockEnd = '# <<< just-bashit get-jb.ps1 <<<'
+# The old markers are how a re-run finds the block a release up to 0.25
+# wrote; it is replaced by one between the new ones.
+$JbBlockBegin = '# >>> just-runit get-jrx.ps1 >>>'
+$JbBlockEnd = '# <<< just-runit get-jrx.ps1 <<<'
+$JbOldBlockBegin = '# >>> just-bashit get-jb.ps1 >>>'
+$JbOldBlockEnd = '# <<< just-bashit get-jb.ps1 <<<'
 $JbDefaultBase = 'https://just-buildit.github.io/jbs'
 
 function Get-JbWingetFlag {
@@ -196,15 +196,50 @@ function Find-JbPwsh {
 function Get-JbRunnerPath {
     <#
     .SYNOPSIS
-        Where just-runit.ps1 is installed.
+        Where just-runit.ps1 is installed. -Old: where releases up to 0.25
+        put it, or nothing when JRX_RUNNER_DIR names the place.
     #>
+    param([switch]$Old)
     $dir = $(if ($env:JRX_RUNNER_DIR) { $env:JRX_RUNNER_DIR } else { $env:JB_RUNNER_DIR })
+    if ($Old -and $dir) { return }
     if (-not $dir) {
         $base = $env:LOCALAPPDATA
         if (-not $base) { $base = Join-Path $HOME '.local/share' }
-        $dir = Join-Path $base 'just-bashit'
+        $dir = Join-Path $base $(if ($Old) { 'just-bashit' } else { 'just-runit' })
     }
     Join-Path $dir 'just-runit.ps1'
+}
+
+function Clear-JbOldRunner {
+    <#
+    .SYNOPSIS
+        Remove the runner a release up to 0.25 installed, and its directory
+        when nothing else is in it.
+    .DESCRIPTION
+        Called once the new runner has answered. Kept while any profile in
+        Path still calls it, or cannot be read to tell: that profile's jrx
+        would stop working. A window opened before keeps its old function,
+        so the line says to open a new one.
+    #>
+    param([Parameter(Mandatory)][string[]]$Path)
+    $old = Get-JbRunnerPath -Old
+    if (-not $old -or -not (Test-Path -LiteralPath $old)) { return }
+    foreach ($p in $Path) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        try { $text = (Read-JbProfile -Path $p).Text } catch { $text = $old }
+        if ($text.IndexOf($old, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Write-Warning "kept $old -- $p still calls it"
+            return
+        }
+    }
+    $dir = Split-Path -Parent $old
+    try {
+        Remove-Item -LiteralPath $old -Force
+        if (-not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Item -LiteralPath $dir -Force }
+        Write-Information "  ok  removed the old $old; windows already open need reopening"
+    } catch {
+        Write-Warning "could not remove the old ${old}: $($_.Exception.Message)"
+    }
 }
 
 function Invoke-JbDownload {
@@ -281,7 +316,7 @@ function Get-JbProfileBlock {
         calls `exit`, so calling it from a function leaves the session
         alone and the status readable afterwards.
     .EXAMPLE
-        Get-JbProfileBlock -Runner 'C:\Users\me\AppData\Local\just-bashit\just-runit.ps1'
+        Get-JbProfileBlock -Runner 'C:\Users\me\AppData\Local\just-runit\just-runit.ps1'
     #>
     param([Parameter(Mandatory)][string]$Runner)
     $r = $Runner -replace "'", "''"
@@ -355,8 +390,8 @@ function Merge-JbProfileBlock {
         [AllowEmptyCollection()][string[]]$Existing,
         [Parameter(Mandatory)][string[]]$Body
     )
-    $begins = @($Existing | Where-Object { $_ -eq $JbBlockBegin }).Count
-    $ends = @($Existing | Where-Object { $_ -eq $JbBlockEnd }).Count
+    $begins = @($Existing | Where-Object { $_ -in $JbBlockBegin, $JbOldBlockBegin }).Count
+    $ends = @($Existing | Where-Object { $_ -in $JbBlockEnd, $JbOldBlockEnd }).Count
     if ($begins -gt 1 -or $begins -ne $ends) {
         throw ("get-jrx.ps1: the profile holds $begins '$JbBlockBegin' and " +
             "$ends '$JbBlockEnd' lines; expected one of each or none. " +
@@ -365,8 +400,8 @@ function Merge-JbProfileBlock {
     $kept = New-Object System.Collections.Generic.List[string]
     $skip = $false
     foreach ($line in @($Existing)) {
-        if ($line -eq $JbBlockBegin) { $skip = $true; continue }
-        if ($line -eq $JbBlockEnd) { $skip = $false; continue }
+        if ($line -in $JbBlockBegin, $JbOldBlockBegin) { $skip = $true; continue }
+        if ($line -in $JbBlockEnd, $JbOldBlockEnd) { $skip = $false; continue }
         if (-not $skip) { $kept.Add($line) }
     }
     while ($kept.Count -gt 0 -and $kept[$kept.Count - 1].Trim() -eq '') {
@@ -636,6 +671,7 @@ function Install-JustBashit {
     # at all and the call throws; the warning above already said why, and
     # the install is otherwise complete, so say so rather than end on a raw
     # PSSecurityException.
+    $proven = $true
     $blocked = $policy -eq 'Restricted' -or $policy -eq 'AllSigned' -or $policy -eq 'Undefined'
     $global:LASTEXITCODE = 0
     try {
@@ -647,6 +683,7 @@ function Install-JustBashit {
         $denied = $_.Exception -is [System.Management.Automation.PSSecurityException] -or
             "$($_.FullyQualifiedErrorId)" -match 'UnauthorizedAccess'
         if (-not ($blocked -or $denied)) { throw }
+        $proven = $false
         $shown = if ($policy) { $policy } else { 'unknown' }
         Write-Warning ("installed, but this session's execution policy ($shown) " +
             'blocks the runner, so jrx was not tried. Run: ' +
@@ -656,6 +693,7 @@ function Install-JustBashit {
     if ($LASTEXITCODE -ne 0) {
         throw "get-jrx.ps1: just-runit.ps1 was installed but did not run (exit $LASTEXITCODE)."
     }
+    if ($proven) { Clear-JbOldRunner -Path @(Get-JbProfilePath) }
     if ($skipped.Count -gt 0) {
         throw ("get-jrx.ps1: jrx works in this session, but its function was " +
             "NOT added to $($skipped -join ', ') (see the warning above), so " +
@@ -680,12 +718,12 @@ try {
     # `irm | iex` runs in the caller's scope: leave only jrx and just-runit
     # behind.
     foreach ($f in 'Get-JbWingetFlag', 'Test-JbWindows', 'Find-JbWinget',
-        'Install-JbWingetPackage', 'Find-JbPwsh', 'Get-JbRunnerPath',
+        'Install-JbWingetPackage', 'Find-JbPwsh', 'Get-JbRunnerPath', 'Clear-JbOldRunner',
         'Invoke-JbDownload', 'Install-JbRunner', 'Get-JbProfilePath',
         'Get-JbProfileBlock', 'Merge-JbProfileBlock', 'Read-JbProfile',
         'Get-JbUnreadableReason', 'Write-JbProfile', 'Write-JbProfileAll',
         'Write-JbBanner', 'Install-JustBashit') {
         Remove-Item -Path "Function:\$f" -ErrorAction SilentlyContinue
     }
-    Remove-Variable -Name JbBlockBegin, JbBlockEnd, JbDefaultBase -ErrorAction SilentlyContinue
+    Remove-Variable -Name JbBlockBegin, JbBlockEnd, JbOldBlockBegin, JbOldBlockEnd, JbDefaultBase -ErrorAction SilentlyContinue
 }

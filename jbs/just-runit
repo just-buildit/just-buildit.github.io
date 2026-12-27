@@ -14,7 +14,7 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.25.1"
+_VERSION="0.26.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -35,38 +35,38 @@ _JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
 # `make script-sums`; `make lint` fails when a script changed and this did not.
 # just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
 # script-sums: begin
-_JBS_SUMS='bb60c0ce2be8d89b2169658bc5c89f5c478c2a8e3ab24ba4773beaacb6241882  get-jrx.ps1
+_JBS_SUMS='e6044f8bdb9c878a6d8225dade72bea01a7b3c3075e3d7f21d2bfe4c4118b925  get-jrx.ps1
 d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.ps1
 55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
-59b5d5d97554495e8efbefa3ccae281deee86ff4457ab533825fc84f506b14fe  profile-template.ps1
-00f485026a277b6d92908392170d5fdb47eeef8c97732d5983b0d8987f86a04c  secret.ps1
+462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89  profile-template.ps1
+908b7b990166aa4e024109c4badd572cc41b4a9567858ae34ddb8ba641993079  secret.ps1
 948c88711a9fb246be6c28ecee90a3f7a8a57b343d7047547ce1672248dfb43f  setup-system.ps1
-371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31  toml.ps1
+98a8010ca6b4b8ba75edf8f45b46d3bebbcf315deaab6b3835dfd2ded43a3afe  toml.ps1
 0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d  update-path.ps1
-d61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9  windows-folders.ps1
+8ec2db1a3f36ec967cde27bd8c8965e92456c2043e510bf76a08ead6106e57c4  windows-folders.ps1
 cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585  windows-sshd.ps1
-864766490eb22fed411e5f62c673c3bc8d2de0aa602737ee1ab0e582bec1ec11  bashrc-template.sh
+9781a2c8a5c106346a530db3a764f3bb8561fd3ce96d59b749083e324a94d9c5  bashrc-template.sh
 a541a9507b03bfda5dfbb0a28f38899bd642036dfd3d952476140fe3f8a04089  datetime.sh
 c2c3f18207479e5f2c878b88654aec3b038ee1292ce0c0c75dac795748f2855c  environment.sh
 b738f3edc2c1d91188a50781079b9231582a7c68b38b4f667800b1acd7b86d23  file.sh
 a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
-a82563feb7018df0f7187a23d29b8c00707399b614f80e0e015cadbdb176e5be  get-jrx.sh
-c466b920c875540794b1d22a90f5611642875a722d4ef77e64bf10e1a9cf2949  inspect.sh
-fa2b4f8f57ca7247d6681cab2edcec0d82c7f1b9a8b0c9319b861913600e1efb  install-deps.sh
-d25e97494bb2a13b46af0654376bc112106ac9dd190d9889531b39e7621ba200  jbx-shell.sh
+4026717fbe98daf5293131763c1ddefc1efc1418677c034bf1d8634597011295  get-jrx.sh
+7100f342c4610659145c23ec53c5d4b7df09be947d932a465f13c801d1825734  inspect.sh
+08fdb00495095ca998e698f0fc79bc61433af0da8054d9a3c049281f429e9b8c  install-deps.sh
+b7a217dc98ea9faad1fa56ecfac8db4703425b1911ae00296e1cbefe678a147a  jbx-shell.sh
 380b7c5b1a28e5f80eb82eca6a63837f8d34d235b0d9817b5bec43d2588bdadc  logging.sh
 41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh
 3646cc6c03d0e3caba1b302a342ba1632cd0ef83d4e0d2ccb2e86022873f7171  match.sh
 ab067562db9a1cd23a590f9396c3d73924b70294a93da5915027b912447555e2  network.sh
 08051f8bb228e11cfa08f7c2a94f9153d0c3813e2bbe8389c22e22eba8489aec  path.sh
 7be9b28fcef81850971d6960b27482800ae2bf48db63d6540531208dd14c6c33  pkg.sh
-81228249f8f3c15d2f134175c917f0f8c5a42d2dfbbccd05714a7802fb756454  profile-template.sh
-c65080f3161a3e3425ce3a0abcb77aa93db0ca33b980e120b8302b5eca71dfc4  runner-host.sh
-62b779a6223448bf6c50ed8383202f3aabf0ee451b7e0516e7a7cfcfc20981f0  setup-system.sh
+1f37ea540c62e21e411fe8529367e7c971724c4533ed384132f95dcaf6533cf4  profile-template.sh
+e398d935c0e8f56366f752255c070dedff41d7eeb8c5764643a64f29e11a8257  runner-host.sh
+80d7b84be602c81812872c6236458800d21c2aed921c976c1c22fe848bc01080  setup-system.sh
 df2e10cb4e5cc36c400526a373344470f840a26e4471e157b42715b2a9fdc51d  ssh-to-windows.sh
-a128b6c24b6e365408f13cb754d4467fe3dbc54c0ef30cf23aaf480dc061fda2  toml.sh
-577646cf0cac2655c948ee34686c3f7baf8af234843473c69cad8da80f2e0d41  update-path.sh
+b0f7d7841e2ff126b8b8d660552c0fdaff0b47b5cb446a6578934cb7820a9ca5  toml.sh
+55f4a8f7272ecc9786d4988e814f5cd97fb1e0e906a2a1d616cab785bae23748  update-path.sh
 a05e188e2073267176bc01082ea005477b6bed4421306e8dc1c3a9b3774e59ef  windows.sh'
 # script-sums: end
 
@@ -84,10 +84,15 @@ _NAMESPACES=(
 # "NAME BASE-URL" row per line, the same shape as _NAMESPACES, so every reader
 # of that table reads this file the same way. BASE is stored resolved (an
 # https URL with no trailing slash), so resolving NAME:SCRIPT is a lookup,
-# not a parse. Per user, beside jb/secrets: which bases to trust is the
+# not a parse. Per user: which bases to trust is the
 # user's call. A built-in name is never read from here (_ns_base checks the
 # table first), so a hand-edited row cannot redirect one.
-_NS_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/jb/namespaces"
+_NS_NEW="${XDG_CONFIG_HOME:-${HOME}/.config}/just-runit/namespaces"
+# Its place up to 0.25: read while it is the only one, and moved by the
+# first `ns add` or `ns rm` (_ns_move), so reading never writes.
+_NS_OLD="${XDG_CONFIG_HOME:-${HOME}/.config}/jb/namespaces"
+_NS_FILE="${_NS_NEW}"
+[[ -e ${_NS_NEW} || ! -e ${_NS_OLD} ]] || _NS_FILE="${_NS_OLD}"
 _NS_CMD=0
 
 # _ns_parse -- the namespaces file as rows of exactly "NAME BASE", one per
@@ -180,7 +185,7 @@ _md5() {
 # ---- secret: encrypted secrets, gpg or age (#229) ----------------------------
 #
 # `just-runit secret` stores a secret encrypted under
-# ${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg, NAME.age or NAME.creds,
+# ${XDG_DATA_HOME:-~/.local/share}/just-runit/secrets/NAME.gpg, NAME.age or NAME.creds,
 # and hands it to one command. Everything here is shared by the backends -- prompting,
 # the terminal refusal, env injection, file modes, listing -- except the four
 # functions _secret_{enc,dec}_{gpg,age,creds}. A file's extension is its backend:
@@ -216,12 +221,12 @@ Commands:
                  Re-encrypt to the current recipients (default: all).
 
 Files:
-  \${XDG_DATA_HOME:-~/.local/share}/jb/secrets/NAME.gpg, NAME.age or NAME.creds
+  \${XDG_DATA_HOME:-~/.local/share}/just-runit/secrets/NAME.gpg, NAME.age or NAME.creds
                  The store: directory 700, files 600. The extension is
                  the backend. creds is systemd-creds (systemd 256+): the
                  secret is bound to your user and, where there is one, the
                  machine's TPM2, so no key file exists. Linux with systemd.
-  \${XDG_CONFIG_HOME:-~/.config}/jb/secrets/recipients
+  \${XDG_CONFIG_HOME:-~/.config}/just-runit/secrets/recipients
                  One 'KEY VALUE' per line; '#' starts a comment line:
                    gpg FINGERPRINT      a gpg recipient, its full 40-hex
                                         fingerprint (gpg --fingerprint)
@@ -242,6 +247,9 @@ Files:
                  key, else creds when systemd-creds can (no key file),
                  else age.
 
+  Up to 0.25 both were in jb/ rather than just-runit/. Files there are
+  used while there is none in the new place.
+
 Examples:
   printf '%s' \"\$TOKEN\" | just-runit secret set GH_TOKEN
   just-runit secret set NPM_TOKEN --backend age   # prompts on a terminal
@@ -253,9 +261,26 @@ _secret_err() {
 	exit 1
 }
 
-_secret_dir() { printf '%s\n' "${XDG_DATA_HOME:-${HOME}/.local/share}/jb/secrets"; }
-_secret_config() {
-	printf '%s\n' "${XDG_CONFIG_HOME:-${HOME}/.config}/jb/secrets/recipients"
+# _secret_place BASE REST -- BASE/just-runit/REST, or BASE/jb/REST, its place
+# up to 0.25, while only that one is there. Nothing is moved: an older
+# just-runit on the same machine would no longer find it.
+_secret_place() {
+	local new="$1/just-runit/$2" old="$1/jb/$2"
+	[[ -e ${new} || -L ${new} || ! -e ${old} ]] || new="${old}"
+	printf '%s\n' "${new}"
+}
+_secret_dir() { _secret_place "${XDG_DATA_HOME:-${HOME}/.local/share}" secrets; }
+_secret_config() { _secret_place "${XDG_CONFIG_HOME:-${HOME}/.config}" secrets/recipients; }
+
+# _secret_both -- say so when an old place is there beside the new one: what
+# is in it is not used, and a secret would only look missing.
+_secret_both() {
+	local place base
+	for place in "$(_secret_dir)" "$(_secret_config)"; do
+		base="${place%/just-runit/*}"
+		[[ ${base} != "${place}" && -e ${place} && -e ${base}/jb/${place#"${base}"/just-runit/} ]] || continue
+		echo "${_ME}: warning: using ${place}; ${base}/jb/${place#"${base}"/just-runit/} is there too and is not read" >&2
+	done
 }
 
 # _secret_conf KEY -- every value the config gives KEY, one per line, with a
@@ -807,6 +832,10 @@ _secret_main() {
 	# Every file this makes is the user's alone, the temporary ones too.
 	umask 077
 	[[ $# -gt 0 ]] && shift
+	case "${cmd}" in
+	set | get | run | list | rm | migrate | rekey) _secret_both ;;
+	*) ;;
+	esac
 	case "${cmd}" in
 	set) _secret_set "$@" ;;
 	get) _secret_get "$@" ;;
@@ -1465,6 +1494,15 @@ _ns_base_of() {
 	printf '%s\n' "${url%/}"
 }
 
+# _ns_move -- the namespaces file is in its new place before it is changed.
+_ns_move() {
+	[[ ${_NS_FILE} == "${_NS_OLD}" ]] || return 0
+	mkdir -p "${_NS_NEW%/*}"
+	mv "${_NS_OLD}" "${_NS_NEW}"
+	rmdir "${_NS_OLD%/*}" 2>/dev/null || : # holds secrets too, or not
+	_NS_FILE="${_NS_NEW}"
+}
+
 _ns_add() {
 	[[ $# -eq 2 ]] || _err "usage: ${_ME} add NAME BASE"
 	local name="${1}" base row
@@ -1481,6 +1519,7 @@ _ns_add() {
 		_err "'${name}' is already yours (${row}); remove it first: ${_ME} rm ${name}"
 	fi
 	base=$(_ns_base_of "${2}") || exit 1
+	_ns_move
 	mkdir -p "${_NS_FILE%/*}"
 	[[ -s ${_NS_FILE} ]] ||
 		printf '# jrx namespaces, "NAME BASE-URL" per line: just-runit ns\n' >"${_NS_FILE}"
@@ -1500,6 +1539,7 @@ _ns_rm() {
 	# Matching the raw field, not _ns_parse's rows, lets rm remove a row
 	# that warns, which is how a broken row is fixed with the tool.
 	[[ -f ${_NS_FILE} ]] || _err "'${name}' is not one of your namespaces"
+	_ns_move
 	tmp="${_NS_FILE}.new"
 	while IFS= read -r line || [[ -n ${line} ]]; do
 		IFS=$' \t' read -r first _ <<<"${line%$'\r'}"

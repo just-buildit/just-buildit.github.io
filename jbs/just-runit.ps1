@@ -87,7 +87,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.25.1'
+$script:RunitVersion = '0.26.0'
 $script:SiteRoot = 'https://just-buildit.github.io'
 # Each release has a folder of its own there, which never changes.
 $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
@@ -97,15 +97,15 @@ $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
 # script-sums`; `make lint` fails when a script changed and this did not.
 # script-sums: begin
 $script:JbsSums = @{
-    'get-jrx.ps1' = 'bb60c0ce2be8d89b2169658bc5c89f5c478c2a8e3ab24ba4773beaacb6241882'
+    'get-jrx.ps1' = 'e6044f8bdb9c878a6d8225dade72bea01a7b3c3075e3d7f21d2bfe4c4118b925'
     'install-deps.ps1' = 'd8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd'
     'pkg.ps1' = '55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96'
-    'profile-template.ps1' = '59b5d5d97554495e8efbefa3ccae281deee86ff4457ab533825fc84f506b14fe'
-    'secret.ps1' = '00f485026a277b6d92908392170d5fdb47eeef8c97732d5983b0d8987f86a04c'
+    'profile-template.ps1' = '462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89'
+    'secret.ps1' = '908b7b990166aa4e024109c4badd572cc41b4a9567858ae34ddb8ba641993079'
     'setup-system.ps1' = '948c88711a9fb246be6c28ecee90a3f7a8a57b343d7047547ce1672248dfb43f'
-    'toml.ps1' = '371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31'
+    'toml.ps1' = '98a8010ca6b4b8ba75edf8f45b46d3bebbcf315deaab6b3835dfd2ded43a3afe'
     'update-path.ps1' = '0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d'
-    'windows-folders.ps1' = 'd61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9'
+    'windows-folders.ps1' = '8ec2db1a3f36ec967cde27bd8c8965e92456c2043e510bf76a08ead6106e57c4'
     'windows-sshd.ps1' = 'cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585'
 }
 # script-sums: end

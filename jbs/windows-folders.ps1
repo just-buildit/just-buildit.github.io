@@ -223,8 +223,10 @@ function Get-JbJbxBlock {
         The jrx profile block get-jrx.ps1 writes; nothing when get-jrx.ps1 has
         not installed just-runit.ps1 for PowerShell here.
     #>
-    $runner = Get-JbRunnerPath
-    if (-not (Test-Path -LiteralPath $runner)) { return }
+    # Where a release up to 0.25 put it, until get-jrx.ps1 is run again.
+    $runner = @(Get-JbRunnerPath) + @(Get-JbRunnerPath -Old) |
+        Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if (-not $runner) { return }
     Get-JbProfileBlock -Runner $runner
 }
 

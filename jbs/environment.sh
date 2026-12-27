@@ -75,6 +75,7 @@ set-bashrc() {
 	else
 		echo "Not enough arguments."
 		echo "${HELP}"
+		return 1
 
 	fi
 
@@ -162,6 +163,7 @@ unset-bashrc() {
 	else
 		echo "Not enough arguments."
 		echo "${HELP}"
+		return 1
 
 	fi
 
@@ -172,7 +174,12 @@ unset-bashrc() {
 	# ---------------------------------------------
 	# Delete the exact line in-place; -i'' works on both GNU and BSD sed.
 	# shellcheck disable=SC2016
-	sed -i'' "/^$(printf '%s' "${BASHRC_ENTRY}" | sed 's/[[\.*^$()+?{}|]/\\&/g')$/d" "${BASHRC}"
+	# Written back into the same file, so one that is a symlink stays one, and
+	# with no `sed -i`, whose argument GNU and BSD read differently. grep exits
+	# 1 when no line is left, which is not a failure here.
+	local kept
+	kept="$(grep -vxF -e "${BASHRC_ENTRY}" "${BASHRC}" && echo .)" || [[ $? -eq 1 ]] || return
+	printf '%s' "${kept%.}" >"${BASHRC}"
 
 }
 

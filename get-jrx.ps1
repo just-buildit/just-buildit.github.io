@@ -213,8 +213,9 @@ function Get-JbRunnerPath {
 function Clear-JbOldRunner {
     <#
     .SYNOPSIS
-        Remove the runner a release up to 0.25 installed, and its directory
-        when nothing else is in it.
+        Remove the runner a release up to 0.25 installed, the bash driver
+        (jbx-ps.sh) of releases before that, and their directory when
+        nothing else is in it.
     .DESCRIPTION
         Called once the new runner has answered. Kept while any profile in
         Path still calls it, or cannot be read to tell: that profile's jrx
@@ -222,23 +223,31 @@ function Clear-JbOldRunner {
         so the line says to open a new one.
     #>
     param([Parameter(Mandatory)][string[]]$Path)
-    $old = Get-JbRunnerPath -Old
-    if (-not $old -or -not (Test-Path -LiteralPath $old)) { return }
-    foreach ($p in $Path) {
-        if (-not (Test-Path -LiteralPath $p)) { continue }
-        try { $text = (Read-JbProfile -Path $p).Text } catch { $text = $old }
-        if ($text.IndexOf($old, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            Write-Warning "kept $old -- $p still calls it"
-            return
+    $runner = Get-JbRunnerPath -Old
+    if (-not $runner) { return }
+    $dir = Split-Path -Parent $runner
+    foreach ($old in $runner, (Join-Path $dir 'jbx-ps.sh')) {
+        if (-not (Test-Path -LiteralPath $old)) { continue }
+        $user = $null
+        foreach ($p in $Path) {
+            if (-not (Test-Path -LiteralPath $p)) { continue }
+            try { $text = (Read-JbProfile -Path $p).Text } catch { $text = $old }
+            if ($text.IndexOf($old, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $user = $p; break }
+        }
+        if ($user) { Write-Warning "kept $old -- $user still calls it"; continue }
+        try {
+            Remove-Item -LiteralPath $old -Force
+            Write-Information "  ok  removed the old $old; windows already open need reopening"
+        } catch {
+            Write-Warning "could not remove the old ${old}: $($_.Exception.Message)"
         }
     }
-    $dir = Split-Path -Parent $old
     try {
-        Remove-Item -LiteralPath $old -Force
-        if (-not @(Get-ChildItem -LiteralPath $dir -Force).Count) { Remove-Item -LiteralPath $dir -Force }
-        Write-Information "  ok  removed the old $old; windows already open need reopening"
+        if ((Test-Path -LiteralPath $dir) -and -not @(Get-ChildItem -LiteralPath $dir -Force).Count) {
+            Remove-Item -LiteralPath $dir -Force
+        }
     } catch {
-        Write-Warning "could not remove the old ${old}: $($_.Exception.Message)"
+        Write-Warning "could not remove the old ${dir}: $($_.Exception.Message)"
     }
 }
 

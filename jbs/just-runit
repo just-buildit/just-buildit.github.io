@@ -14,7 +14,7 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.26.0"
+_VERSION="0.26.1"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -35,7 +35,7 @@ _JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
 # `make script-sums`; `make lint` fails when a script changed and this did not.
 # just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
 # script-sums: begin
-_JBS_SUMS='e6044f8bdb9c878a6d8225dade72bea01a7b3c3075e3d7f21d2bfe4c4118b925  get-jrx.ps1
+_JBS_SUMS='72b27cfd94be407585d9d4e9fc23047268f501a8c79559961bd3ae1591b49b7d  get-jrx.ps1
 d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.ps1
 55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
 462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89  profile-template.ps1
@@ -47,7 +47,7 @@ d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.p
 cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585  windows-sshd.ps1
 9781a2c8a5c106346a530db3a764f3bb8561fd3ce96d59b749083e324a94d9c5  bashrc-template.sh
 a541a9507b03bfda5dfbb0a28f38899bd642036dfd3d952476140fe3f8a04089  datetime.sh
-c2c3f18207479e5f2c878b88654aec3b038ee1292ce0c0c75dac795748f2855c  environment.sh
+e617e82899eb2189c88e8e829fa3ad626fb381209de7a91684e94e6b4ab992db  environment.sh
 b738f3edc2c1d91188a50781079b9231582a7c68b38b4f667800b1acd7b86d23  file.sh
 a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh

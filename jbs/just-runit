@@ -14,7 +14,7 @@ IFS=$'\n\t'
 
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _ME="$(basename "$0")"
-_VERSION="0.25.0"
+_VERSION="0.25.1"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -36,11 +36,11 @@ _JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
 # just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
 # script-sums: begin
 _JBS_SUMS='bb60c0ce2be8d89b2169658bc5c89f5c478c2a8e3ab24ba4773beaacb6241882  get-jrx.ps1
-f7b7a5b085a14b4d72cc19b751fce92a5e70021398bb3adef20d8fe0d70d4b8b  install-deps.ps1
+d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.ps1
 55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
 59b5d5d97554495e8efbefa3ccae281deee86ff4457ab533825fc84f506b14fe  profile-template.ps1
 00f485026a277b6d92908392170d5fdb47eeef8c97732d5983b0d8987f86a04c  secret.ps1
-42e870051fee7711d62b6a9e0bc59f9636415da2f2c858fef360101675824b77  setup-system.ps1
+948c88711a9fb246be6c28ecee90a3f7a8a57b343d7047547ce1672248dfb43f  setup-system.ps1
 371b45ece8b3e4416ab31295557b6f2f1f53b7d90bde0d89e9514d5dd2103c31  toml.ps1
 0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d  update-path.ps1
 d61b9dfdc83b5779b847ae34f7733d41894557e972f94155f1431e9d1f903fe9  windows-folders.ps1
@@ -53,7 +53,7 @@ a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
 a82563feb7018df0f7187a23d29b8c00707399b614f80e0e015cadbdb176e5be  get-jrx.sh
 c466b920c875540794b1d22a90f5611642875a722d4ef77e64bf10e1a9cf2949  inspect.sh
-57a2f98908daf4e713cdaab53738bdf62e1d97a20abf08e1910c5b70307f1f67  install-deps.sh
+fa2b4f8f57ca7247d6681cab2edcec0d82c7f1b9a8b0c9319b861913600e1efb  install-deps.sh
 d25e97494bb2a13b46af0654376bc112106ac9dd190d9889531b39e7621ba200  jbx-shell.sh
 380b7c5b1a28e5f80eb82eca6a63837f8d34d235b0d9817b5bec43d2588bdadc  logging.sh
 41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh

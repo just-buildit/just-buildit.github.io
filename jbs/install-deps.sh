@@ -442,8 +442,9 @@ _in_list() {
 
 # _winget_entry GROUP ID -- settle what this host installs for winget
 # package ID of GROUP. Sets _ENTRY_SKIP to 1 when the package's `arch` list
-# leaves this host out, and _ENTRY_REQ to the vs_requires ids that apply
-# here: vs_requires, then vs_requires_<host>. Returns 1 on an unknown
+# leaves this host out, _ENTRY_REQ to the vs_requires ids that apply
+# here: vs_requires, then vs_requires_<host>, and _ENTRY_BY to the other
+# winget ids that will do in its place (`provided_by`). Returns 1 on an unknown
 # architecture name or a bad id. Globals rather than output, so the skip
 # lines it prints are not captured.
 _winget_entry() {
@@ -451,6 +452,7 @@ _winget_entry() {
 	local -a _arch=() _per_a=() _per_v=()
 	_ENTRY_SKIP=0
 	_ENTRY_REQ=()
+	_ENTRY_BY=()
 	_host="$(_win_host_arch)"
 	while IFS=$'\t' read -r _t _k _kind _v; do
 		[ "${_t}" = "${_tbl}" ] || continue
@@ -458,6 +460,15 @@ _winget_entry() {
 		arch)
 			[ "${_kind}" != e ] || continue
 			_a="${_v}"
+			;;
+		provided_by)
+			[ "${_kind}" != e ] || continue
+			if ! [[ ${_v} =~ ^[A-Za-z0-9._-]+$ ]]; then
+				echo "error: [${_g}.winget.\"${_id}\"] provided_by: not a winget id: ${_v}" >&2
+				return 1
+			fi
+			_ENTRY_BY+=("${_v}")
+			continue
 			;;
 		vs_requires_*) _a="${_k#vs_requires_}" ;;
 		*) continue ;;
@@ -996,7 +1007,7 @@ _do_install() {
 		_run apk add "$@"
 		;;
 	winget)
-		local _w _p
+		local _w _p _by
 		if ! _w="$(winget-bin)"; then
 			echo "error: winget not found (looked for winget, then" >&2
 			echo "       winget.exe). It ships with App Installer on Windows" >&2
@@ -1027,6 +1038,13 @@ _do_install() {
 			if [ "${DRY_RUN}" -eq 0 ] && _winget_installed "${_w}" "${_p}"; then
 				echo "install-deps: ${_p} already installed" >&2
 				continue
+			fi
+			if [ "${DRY_RUN}" -eq 0 ]; then
+				for _by in ${_ENTRY_BY[@]+"${_ENTRY_BY[@]}"}; do
+					_winget_installed "${_w}" "${_by}" || continue
+					echo "install-deps: ${_p} already provided by ${_by}; left as it is" >&2
+					continue 2
+				done
 			fi
 			# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
 			_run "${_w}" install --id "${_p}" "${_WINGET_INSTALL_FLAGS[@]}"

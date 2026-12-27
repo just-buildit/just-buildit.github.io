@@ -54,6 +54,11 @@
     this process's (Get-JbHostArch). Every entry left out is named, with
     why; an unknown architecture name is an error.
 
+    `provided_by = ["Microsoft.Git"]` on a package's table names other
+    winget ids that provide the same thing. When one of them is installed
+    the package is left alone: Git.Git's installer refuses, unattended, to
+    replace Microsoft's own build of Git.
+
     Groups: every group in the file, unless [tools.install-deps] sets
     `groups = [...]`, unless -Group names them.
 
@@ -138,13 +143,13 @@ function Format-WingetLine {
 }
 
 function Assert-VsId {
-    # A vs_requires id is placed on a Windows command line, so it must be a
-    # plain dotted name. Refused otherwise rather than quoted: a quoting bug
-    # here is a command-injection bug.
-    param([string]$Table, [string[]]$Id)
+    # An id from a package's table is placed on a Windows command line, so it
+    # must be a plain dotted name. Refused otherwise rather than quoted: a
+    # quoting bug here is a command-injection bug.
+    param([string]$Table, [string[]]$Id, [string]$Key = 'vs_requires', [string]$What = 'a workload or component id')
     foreach ($i in $Id) {
         if ($i -notmatch '^[A-Za-z0-9._-]+$') {
-            throw "[$Table] vs_requires: not a workload or component id: $i"
+            throw "[$Table] ${Key}: not ${What}: $i"
         }
     }
 }
@@ -154,7 +159,8 @@ function Get-WingetEntry {
     .SYNOPSIS
         What this host installs for winget package Id of Group: Skip when
         the package's `arch` list leaves this host out, else Require, the
-        vs_requires ids that apply here. Each thing left out is named, with
+        vs_requires ids that apply here, and ProvidedBy, the other winget
+        ids that will do in its place (`provided_by`). Each thing left out is named, with
         why, in the dry run and the real run alike.
     .DESCRIPTION
         vs_requires applies on every host; vs_requires_<arch> (one per name
@@ -187,7 +193,7 @@ function Get-WingetEntry {
     }
     if ($arch.Count -gt 0 -and $HostArch -cnotin $arch) {
         Write-Note "skip $Id`: $($arch -join ', ') only; this host is $HostArch"
-        return [pscustomobject]@{ Skip = $true; Require = @() }
+        return [pscustomobject]@{ Skip = $true; Require = @(); ProvidedBy = @() }
     }
     $require = @(Get-JbTomlArray -Document $Document -Section $section -Key vs_requires)
     Assert-VsId -Table $where -Id $require
@@ -200,16 +206,19 @@ function Get-WingetEntry {
             foreach ($i in $ids) { Write-Note "skip $i for $Id`: $a only; this host is $HostArch" }
         }
     }
-    [pscustomobject]@{ Skip = $false; Require = $require }
+    $by = @(Get-JbTomlArray -Document $Document -Section $section -Key provided_by)
+    Assert-VsId -Table $where -Id $by -Key provided_by -What 'a winget id'
+    [pscustomobject]@{ Skip = $false; Require = $require; ProvidedBy = $by }
 }
 
 function Install-JbWingetBare {
     <#
     .SYNOPSIS
-        Install one winget id unless winget already lists it. $true when
-        the id is there afterwards.
+        Install one winget id unless winget already lists it, or lists one
+        of ProvidedBy, which is left as it is. $true when the id, or one
+        that provides it, is there afterwards.
     #>
-    param([string]$Winget, [string]$Id)
+    param([string]$Winget, [string]$Id, [string[]]$ProvidedBy = @())
     if ($DryRun) {
         Write-Plan (Format-WingetLine -Winget $Winget -Id $Id)
         return $true
@@ -217,6 +226,12 @@ function Install-JbWingetBare {
     if (Test-JbWingetInstalled -Winget $Winget -Id $Id) {
         Write-Note "$Id already installed"
         return $true
+    }
+    foreach ($by in $ProvidedBy) {
+        if (Test-JbWingetInstalled -Winget $Winget -Id $by) {
+            Write-Note "$Id already provided by $by; left as it is"
+            return $true
+        }
     }
     Write-Note "installing $Id"
     Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag))
@@ -363,7 +378,7 @@ foreach ($g in $Group) {
                 $ok = Install-JbWingetVisualStudio -Winget $winget -Id $id -Product $product `
                     -Require $require -NoPrompt:$Yes
             } else {
-                $ok = Install-JbWingetBare -Winget $winget -Id $id
+                $ok = Install-JbWingetBare -Winget $winget -Id $id -ProvidedBy $entry.ProvidedBy
             }
         } catch {
             [Console]::Error.WriteLine("install-deps: error: $($_.Exception.Message)")

@@ -188,6 +188,9 @@ $BaselineToml = @'
 [baseline.winget]
 packages = ["Kitware.CMake", "Git.Git", "Microsoft.PowerShell", "GitHub.cli", "Microsoft.VisualStudio.BuildTools", "FiloSottile.age", "ezwinports.make"]
 
+[baseline.winget."Git.Git"]
+provided_by = ["Microsoft.Git"]
+
 [baseline.winget."Microsoft.VisualStudio.BuildTools"]
 vs_requires = ["Microsoft.VisualStudio.Workload.VCTools", "Microsoft.VisualStudio.Component.VC.Llvm.Clang"]
 '@
@@ -277,11 +280,14 @@ function Invoke-DepsStep {
     } finally {
         Remove-Item -LiteralPath $base -Force -ErrorAction SilentlyContinue
     }
+    # Before the failure is looked at: the later steps need the packages that
+    # ARE there. One failed package used to skip this, and over ssh the tools
+    # step then stopped at uv, a winget link Windows refuses there.
+    Add-JbWingetSymlinkDir
     if ($r.Code -ne 0) {
         Add-Result 'deps:    failed (baseline toolchain; see above)'
         return
     }
-    Add-JbWingetSymlinkDir
     $py = Install-JbPython3
     if ($py) {
         Add-Result "deps:    failed ($py)"
@@ -546,10 +552,9 @@ function Add-JbWingetSymlinkDir {
     if ($DryRun) { $flags += '-DryRun' }
     $r = Invoke-Child -Script (Join-Path $PSScriptRoot 'update-path.ps1') -Arguments $flags
     if ($r.Code -ne 0) { Write-Warn "update-path could not put winget's package directories ahead of $links"; return }
-    if (-not $DryRun) {
-        $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -notin $dirs })
-        $env:PATH = ($dirs + $rest) -join ';'
-    }
+    # This process only, so in a dry run too: its later steps run uv.
+    $rest = @($env:PATH -split ';' | Where-Object { $_ -and $_.TrimEnd('\') -notin $dirs })
+    $env:PATH = ($dirs + $rest) -join ';'
 }
 
 function Invoke-FoldersStep {
@@ -602,9 +607,12 @@ function Invoke-JbBounded {
 }
 
 function Test-JbGitHubKey {
-    # Ask GitHub whether it accepts this key, unattended (BatchMode). A
-    # refusal is either "not registered" or "a passphrase key the agent does
-    # not hold"; the two look the same from here, so the message names both.
+    # Ask GitHub whether it accepts this key, unattended (BatchMode). ssh
+    # signs only after the server has accepted the public key, so a signing
+    # that the agent refused means GitHub knows it: the Windows agent does
+    # that in an ssh session. Any other refusal is either "not registered" or
+    # "a passphrase key the agent does not hold"; the two look the same from
+    # here, so the message names both.
     param([string]$Key)
     if ($(if ($env:JRX_SSH_GITHUB_CHECK) { $env:JRX_SSH_GITHUB_CHECK } else { $env:JB_SSH_GITHUB_CHECK }) -eq '0') { return }
     if ($DryRun) { Write-Info "would test $Key against git@github.com"; return }
@@ -621,6 +629,9 @@ function Test-JbGitHubKey {
     if ($out -match 'Hi ([^!]+)! You.ve successfully authenticated') {
         Write-Info "GitHub accepts $Key (account $($Matches[1]))"
         Add-Result "github:  ok ($name authenticates as $($Matches[1]))"
+    } elseif ($out -match 'agent refused operation') {
+        Write-Warn "GitHub knows $Key, but the Windows agent refused to sign with it, as it can in an ssh session; to check it, at the machine itself: ssh -T git@github.com"
+        Add-Result "github:  not tested ($name is on GitHub, but the agent refused to sign; check at the machine itself)"
     } elseif ($out -match 'Permission denied') {
         Write-Warn "GitHub did not accept $Key (not registered, or a passphrase key the agent does not hold); to register: gh ssh-key add $Key.pub --title '$name'"
         Add-Result "github:  NOT confirmed (not registered? gh ssh-key add $Key.pub --title '$name')"

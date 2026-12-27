@@ -775,7 +775,12 @@ function Invoke-SshdStep {
     $script = Join-Path $PSScriptRoot 'windows-sshd.ps1'
     $argList = @('-GitHubUser', $user, '-PwshVersion', $PwshVersion, '-SshAgent')
     if ($SshdAllow) { $argList += @('-RemoteAddress', ($SshdAllow -join ',')) }
-    $shown = ($argList | ForEach-Object { if ($_ -match '^-') { $_ } else { "'$_'" } }) -join ' '
+    # As PowerShell source, one string for the dry run and both routes. A list
+    # is an array literal: '1.2.3.4','::1' is two addresses to a [string[]]
+    # parameter, '1.2.3.4,::1' is one that Windows refuses.
+    $callArgs = ($argList | ForEach-Object {
+            if ($_ -match '^-') { $_ } else { ($_ -split ',' | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ',' }
+        }) -join ' '
     # How it elevates, first match wins (Get-JbAdminRoute, the order
     # setup-system.sh takes): this shell already is; the admin ssh channel to
     # this machine's own sshd -- every run after a box's first, no prompt
@@ -800,7 +805,7 @@ function Invoke-SshdStep {
             }
             default { Write-Info 'would raise a UAC prompt and run windows-sshd.ps1, elevated:' }
         }
-        Write-Info "  windows-sshd.ps1 $shown"
+        Write-Info "  windows-sshd.ps1 $callArgs"
         Add-Result 'sshd:    ok (dry run)'
         Add-JbAgentKey
         return
@@ -826,8 +831,6 @@ function Invoke-SshdStep {
     Copy-Item -LiteralPath $script -Destination (Join-Path $work 'windows-sshd.ps1') -Force
     $log = Join-Path $work 'log.txt'
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
-    $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $callArgs = ($argList | ForEach-Object { if ($_ -match '^-') { $_ } else { & $q $_ } }) -join ' '
 
     if ($route.Route -eq 'ssh') {
         Write-Info "running over the admin ssh channel ($($route.Dest)) - no UAC prompt"

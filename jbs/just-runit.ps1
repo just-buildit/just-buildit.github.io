@@ -87,7 +87,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.26.1'
+$script:RunitVersion = '0.26.2'
 $script:SiteRoot = 'https://just-buildit.github.io'
 # Each release has a folder of its own there, which never changes.
 $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
@@ -102,11 +102,11 @@ $script:JbsSums = @{
     'pkg.ps1' = '55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96'
     'profile-template.ps1' = '462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89'
     'secret.ps1' = '908b7b990166aa4e024109c4badd572cc41b4a9567858ae34ddb8ba641993079'
-    'setup-system.ps1' = '948c88711a9fb246be6c28ecee90a3f7a8a57b343d7047547ce1672248dfb43f'
+    'setup-system.ps1' = 'd73b61467cf883510a27a2bd53c4a083ab5c44de8db677db600f3ad0e7045d35'
     'toml.ps1' = '98a8010ca6b4b8ba75edf8f45b46d3bebbcf315deaab6b3835dfd2ded43a3afe'
     'update-path.ps1' = '0e97b40502633c09b08a6fc2eff6193bb1dc1f1bc2ad7c02c0468a106c20fa4d'
     'windows-folders.ps1' = '8ec2db1a3f36ec967cde27bd8c8965e92456c2043e510bf76a08ead6106e57c4'
-    'windows-sshd.ps1' = 'cddf428afb4469266726f5ac645cb56a7083aa9fa2d8a0a2f738ca9b33aac585'
+    'windows-sshd.ps1' = '05cf0bd01cb06c3780a9a4a5796d67cf5e5e0e814489e3442fe4a40c56856992'
 }
 # script-sums: end
 

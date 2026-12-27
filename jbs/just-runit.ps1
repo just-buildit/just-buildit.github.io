@@ -80,6 +80,8 @@
                      or a directory (tests)
       JRX_CACHE_DIR   the cache directory
       JRX_CACHE_TTL   seconds a cached file is reused (default 86400)
+      JRX_REQUIRE_HASH  1 refuses a script with neither a hash
+                     (SPEC#sha256=HASH) nor a full commit in its URL
 #>
 
 # $args is read, not declared: see .PARAMETER above. A param() block would
@@ -87,8 +89,9 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.26.2'
+$script:RunitVersion = '0.27.0'
 $script:SiteRoot = 'https://just-buildit.github.io'
+$script:Pinned = '' # the hash the spec has, once it is known to have one
 # Each release has a folder of its own there, which never changes.
 $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
 
@@ -97,7 +100,7 @@ $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
 # script-sums`; `make lint` fails when a script changed and this did not.
 # script-sums: begin
 $script:JbsSums = @{
-    'get-jrx.ps1' = '72b27cfd94be407585d9d4e9fc23047268f501a8c79559961bd3ae1591b49b7d'
+    'get-jrx.ps1' = '0ddefd063dd7940522193a0f44d007218b6afb53d4989ea525a3bd8e32c64f7e'
     'install-deps.ps1' = 'd8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd'
     'pkg.ps1' = '55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96'
     'profile-template.ps1' = '462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89'
@@ -157,7 +160,13 @@ function Get-JbRemoteFile {
                     throw "could not fetch $Url (a redirect there is refused): $($_.Exception.Message)"
                 }
             } else {
-                Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing
+                $resp = Invoke-WebRequest -Uri $Url -OutFile $tmp -UseBasicParsing -PassThru
+                # Where it ended: 5.1's response has ResponseUri, 7's the request.
+                $end = $(if ($resp.BaseResponse -is [Net.HttpWebResponse]) { $resp.BaseResponse.ResponseUri }
+                    else { $resp.BaseResponse.RequestMessage.RequestUri })
+                if (-not (Test-JbLanded -From ([uri]$Url) -To $end)) {
+                    throw "$Url redirects to $($end.Authority); nothing was kept. Use the final URL, or add its hash: URL#sha256=HASH"
+                }
             }
         } else {
             $src = $Url -replace '^file:///', ''
@@ -167,6 +176,34 @@ function Get-JbRemoteFile {
     } finally {
         Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Test-JbLanded {
+    <#
+    .SYNOPSIS
+        May a fetch of From end at To? Not at another host, unless the spec
+        has a hash: then what arrives is checked. GitHub serves its own
+        release files from githubusercontent.com.
+    #>
+    param([Parameter(Mandatory)][uri]$From, [Parameter(Mandatory)][uri]$To)
+    if ($script:Pinned) { return $true }
+    # 5.1 follows a redirect from https to http; 7 does not.
+    if ($From.Scheme -eq 'https' -and $To.Scheme -ne 'https') { return $false }
+    if ($From.Authority -eq $To.Authority) { return $true }
+    $From.Authority -eq 'github.com' -and $To.Authority -like '*.githubusercontent.com'
+}
+
+function Test-JbAtCommit {
+    <#
+    .SYNOPSIS
+        Does the URL name a file at a full commit, on a host where the
+        commit decides the content? just-runit's _at_commit, which says
+        why only plain characters, no `..`, and GitLab's first /-/.
+    #>
+    param([Parameter(Mandatory)][string]$Url)
+    if ($Url -notmatch '^https://[A-Za-z0-9._~/@+-]+$' -or $Url -match '/\.\.?(/|$)') { return $false }
+    $Url -cmatch ('^https://(raw\.githubusercontent\.com/[^/]+/[^/]+/|gitlab\.com/((?!-/)[^/]+/)+-/raw/|' +
+        'codeberg\.org/[^/]+/[^/]+/raw/commit/)[0-9a-f]{40}/')
 }
 
 function Get-JbSha256 {
@@ -204,10 +241,13 @@ function Get-JbCachedFile {
     # the mirror's tool.ps1 are different files, and a URL script's
     # toml.ps1 must never stand in for the trusted copy. One directory per
     # base keeps a script and its siblings together, which is where it
-    # looks for them ($PSScriptRoot).
+    # looks for them ($PSScriptRoot). A script with a hash gets a directory
+    # to itself: a run without one must not find it, and nothing unchecked
+    # may lie beside it.
+    $place = if ($script:Pinned -and $Base -ne $script:DefaultBase) { "$Base/$Name#$($script:Pinned)" } else { $Base }
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Base))
+        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($place))
     } finally { $sha.Dispose() }
     $key = ([BitConverter]::ToString($hash).Replace('-', '')).Substring(0, 16).ToLowerInvariant()
     $dest = Join-Path (Join-Path (Get-JbCacheDir) $key) $Name
@@ -326,6 +366,16 @@ function Resolve-JbSpec {
         Name and base for a SPEC, or throw naming what is unsupported.
     #>
     param([Parameter(Mandatory)][string]$Spec)
+    $pin = ''
+    if ($Spec.Contains('#')) {
+        $Spec, $fragment = $Spec -split '#', 2
+        # Any other fragment is refused: a mistyped one must not read as "no
+        # hash".
+        if ($fragment -notmatch '^sha256=([0-9a-fA-F]{64})$') {
+            throw "just-runit: '#$fragment' is not '#sha256=' and 64 hex digits"
+        }
+        $pin = $Matches[1].ToLowerInvariant()
+    }
     if ($Spec -match '^https?://') {
         $leaf = ($Spec -split '/')[-1]
         if ($leaf -notmatch '^[A-Za-z0-9._-]+$') {
@@ -334,7 +384,7 @@ function Resolve-JbSpec {
         if ($leaf -notmatch '\.ps1$') {
             throw "just-runit: $Spec is not a PowerShell script (.ps1). On native Windows just-runit runs PowerShell scripts; for bash scripts use WSL."
         }
-        return [pscustomobject]@{ Base = $Spec.Substring(0, $Spec.Length - $leaf.Length).TrimEnd('/'); Name = $leaf }
+        return [pscustomobject]@{ Base = $Spec.Substring(0, $Spec.Length - $leaf.Length).TrimEnd('/'); Name = $leaf; Pin = $pin }
     }
     $name = $Spec
     if ($Spec -match '^([A-Za-z][A-Za-z0-9_-]*):(.+)$') {
@@ -348,7 +398,7 @@ function Resolve-JbSpec {
         throw "just-runit: '$name' is not a script name"
     }
     if ($name -notmatch '\.ps1$') { $name = "$name.ps1" }
-    [pscustomobject]@{ Base = (Get-JbBase); Name = $name }
+    [pscustomobject]@{ Base = (Get-JbBase); Name = $name; Pin = $pin }
 }
 
 function Invoke-JbRunit {
@@ -388,14 +438,37 @@ function Invoke-JbRunit {
     }
 
     $r = Resolve-JbSpec -Spec $spec
+    $script:Pinned = "$($r.Pin)"
+    $own = $r.Base -eq $script:DefaultBase
+    if ($env:JRX_REQUIRE_HASH -and $env:JRX_REQUIRE_HASH -ne '0' -and -not $own -and
+        -not $r.Pin -and -not (Test-JbAtCommit -Url "$($r.Base)/$($r.Name)")) {
+        throw "just-runit: $($r.Base)/$($r.Name) has no hash and JRX_REQUIRE_HASH is set; add #sha256=HASH, or name a full commit"
+    }
     try {
         $scriptPath = Get-JbScriptSet -Base $r.Base -Name $r.Name -Refresh $refresh
     } catch {
         throw ("just-runit: cannot fetch $($r.Name) from $($r.Base) ($($_.Exception.Message)). " +
             'On native Windows just-runit runs PowerShell scripts; for bash scripts use WSL.')
     }
+    if ($r.Pin) {
+        # A cached copy may be from before the hash was changed: fetch once
+        # more before calling it a mismatch.
+        if (-not $refresh -and (Get-JbSha256 -Path $scriptPath) -ne $r.Pin) {
+            $scriptPath = Get-JbScriptSet -Base $r.Base -Name $r.Name -Refresh $true
+        }
+        $got = Get-JbSha256 -Path $scriptPath
+        if ($got -ne $r.Pin) {
+            throw "just-runit: checksum mismatch for $($r.Name) (got $got, expected $($r.Pin)); nothing was run"
+        }
+    }
 
     $text = Get-Content -LiteralPath $scriptPath -Raw
+    if ($r.Pin -and -not $own) {
+        $beside = @(Get-JbSiblingName -Text $text)
+        if ($beside) {
+            throw "just-runit: $($r.Name) also runs $($beside -join ', ') from beside it, which its hash does not cover; nothing was run"
+        }
+    }
     $pwsh = Find-JbPwsh
     if (-not $pwsh) {
         if ($text -match '(?m)^#Requires\s+-Version\s+7') {

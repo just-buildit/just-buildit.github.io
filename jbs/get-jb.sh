@@ -10,6 +10,10 @@
 #                                                                             #
 # To force reinstall even when already current:                              #
 #   JRX_REINSTALL=1 . <(curl -sSL https://just-buildit.github.io/get-jrx.sh)
+#                                                                             #
+# To install one release, and only the jrx whose SHA-256 you were given:     #
+#   JRX_VERSION=1.2.3 JRX_SHA256=<hash> . ./get-jrx.sh                        #
+# Anything else is refused, and what is installed is left as it was.          #
 # ############################################################################
 
 # _curl_tls_init -- the TLS options every curl fetch passes, in _CURL_TLS:
@@ -37,7 +41,10 @@ _jb_install() {
 	local RAW_BASE
 	# Pages CDN mirror of src/just_runit/ (not rate-limited raw.github).
 	RAW_BASE="https://just-buildit.github.io/jbs"
-	local RUNIT_URL="${RAW_BASE}/just-runit"
+	local want_ver="${JRX_VERSION:-}" want_sum="${JRX_SHA256:-}"
+	want_ver="${want_ver#v}"
+	# Each release keeps a folder of its own; without a version, the latest.
+	local RUNIT_URL="${RAW_BASE}${want_ver:+/v${want_ver}}/just-runit"
 
 	local BOLD="\033[1m"
 	local GREEN="\033[1;32m"
@@ -65,6 +72,27 @@ _jb_install() {
 	printf '  |  Use at your own risk.                                   |\n'
 	printf '  +----------------------------------------------------------+\n'
 	printf '%b\n' "${RESET}"
+
+	# -- what was asked for ----------------------------------------------------
+
+	# Before anything is made. A hash that is not one could never match, and
+	# would be reported as a bad download.
+	if [[ -n ${want_ver} && ! ${want_ver} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+		printf "\033[1;31m  !!  \033[0mJRX_VERSION=%s is not a version like 1.2.3; nothing was installed\n" \
+			"${want_ver}" >&2
+		return 1
+	fi
+	# Set but empty is a hash that got lost (a missing CI variable), not
+	# nobody asking for one.
+	if [[ -n ${JRX_SHA256+set} && -z ${want_sum} ]]; then
+		printf "\033[1;31m  !!  \033[0mJRX_SHA256 is empty; nothing was installed\n" >&2
+		return 1
+	fi
+	want_sum=$(printf '%s' "${want_sum}" | tr 'A-F' 'a-f')
+	if [[ -n ${want_sum} && ! ${want_sum} =~ ^[0-9a-f]{64}$ ]]; then
+		printf "\033[1;31m  !!  \033[0mJRX_SHA256 is not a SHA-256 (64 hex digits); nothing was installed\n" >&2
+		return 1
+	fi
 
 	# -- install dir -----------------------------------------------------------
 
@@ -95,9 +123,29 @@ _jb_install() {
 		return 1
 	fi
 
+	if [[ -n ${want_sum} ]]; then
+		local got
+		if command -v sha256sum >/dev/null 2>&1; then
+			got=$(sha256sum <"${tmp_runit}")
+		else
+			got=$(shasum -a 256 <"${tmp_runit}")
+		fi
+		if [[ ${got%% *} != "${want_sum}" ]]; then
+			printf "\033[1;31m  !!  \033[0m%s is not the file JRX_SHA256 names (got %s); nothing was installed\n" \
+				"${RUNIT_URL}" "${got%% *}" >&2
+			return 1
+		fi
+		_jb_ok "SHA-256 matches"
+	fi
+
 	local new_ver
 	new_ver=$(grep '^_VERSION=' "${tmp_runit}" | cut -d'"' -f2)
 	new_ver="${new_ver:-unknown}"
+	if [[ -n ${want_ver} && ${new_ver} != "${want_ver}" ]]; then
+		printf "\033[1;31m  !!  \033[0m%s is v%s, not v%s; nothing was installed\n" \
+			"${RUNIT_URL}" "${new_ver}" "${want_ver}" >&2
+		return 1
+	fi
 
 	local installed="${INSTALL_DIR}/just-runit"
 	if [[ -x ${installed} ]]; then
@@ -105,7 +153,9 @@ _jb_install() {
 		cur_ver=$(grep '^_VERSION=' "${installed}" | cut -d'"' -f2)
 		cur_ver="${cur_ver:-unknown}"
 
-		if [[ ${cur_ver} == "${new_ver}" && ${JRX_REINSTALL:-${JB_REINSTALL:-0}} != "1" ]]; then
+		# With a hash the checked copy is always the one installed: the same
+		# version number does not make the old file the same file.
+		if [[ ${cur_ver} == "${new_ver}" && -z ${want_sum} && ${JRX_REINSTALL:-${JB_REINSTALL:-0}} != "1" ]]; then
 			_jb_ok "already at v${cur_ver} — set JRX_REINSTALL=1 to force reinstall"
 		else
 			if [[ ${cur_ver} != "${new_ver}" ]]; then
@@ -235,6 +285,13 @@ _jb_install() {
 
 }
 
-_jb_install "$@"
-unset -f _jb_install _jb_say _jb_ok _jb_warn _curl_tls_init
-unset _CURL_TLS _CURL_TLS_SET
+# Clean up either way, and end with the install's own status: a refused
+# install that returned 0 let a CI step go on with the jrx already there.
+if _jb_install "$@"; then
+	unset -f _jb_install _jb_say _jb_ok _jb_warn _curl_tls_init
+	unset _CURL_TLS _CURL_TLS_SET
+else
+	unset -f _jb_install _jb_say _jb_ok _jb_warn _curl_tls_init
+	unset _CURL_TLS _CURL_TLS_SET
+	false
+fi

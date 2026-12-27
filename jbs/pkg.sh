@@ -258,7 +258,14 @@ _curl_tls_init() {
 #   dir="$(install-uv)" && PATH="${dir}:${PATH}"
 # ---------------------------------------------------------------------------
 # (no winget id: native Windows installs uv from setup-system.ps1)
-_UV_INSTALL_SH="https://astral.sh/uv/install.sh"
+# One release's installer, and the SHA-256 it must have (the digest GitHub shows
+# beside the release's uv-installer.sh). It checks the uv it downloads against
+# hashes of its own, so this covers uv too -- but only with a `sha256sum`:
+# without one it says it is skipping the check, and goes on. So it is given
+# one. `uv self update` moves on from it.
+_UV_VERSION="0.14.0"
+_UV_INSTALL_SHA256="1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3"
+_UV_INSTALL_SH="https://releases.astral.sh/github/uv/releases/download/${_UV_VERSION}/uv-installer.sh"
 
 # _cmd_dir_in NAME DIR [last] -- print the directory command NAME resolves
 # to with DIR added to PATH -- first, or last with `last` -- or return 1. A
@@ -277,8 +284,8 @@ install-uv() {
 	IFS= read -r -d '' HELP <<-'EOF' || true
 		Usage: install-uv [-n]
 
-		  Install uv through astral's install.sh. Prints the directory uv
-		  is in.
+		  Install uv through astral's installer, one version of it with a
+		  known SHA-256. Prints the directory uv is in.
 
 		Options:
 		  -n  Print the command that would run, and run nothing.
@@ -302,7 +309,7 @@ install-uv() {
 	done
 	shift "$((OPTIND - 1))"
 
-	local dir tmp
+	local dir tmp sum
 
 	if [ "${dry}" -eq 1 ]; then
 		printf 'curl -LsSf %s | sh\n' "${_UV_INSTALL_SH}"
@@ -326,8 +333,32 @@ install-uv() {
 	tmp="$(mktemp "${TMPDIR:-/tmp}/uv-install.XXXXXX")" || return 1
 	if ! curl -LsSf --proto '=https' --tlsv1.2 \
 		"${_CURL_TLS[@]+"${_CURL_TLS[@]}"}" "${tls[@]+"${tls[@]}"}" \
-		-o "${tmp}" "${_UV_INSTALL_SH}" ||
-		! sh "${tmp}" >&2; then
+		-o "${tmp}" "${_UV_INSTALL_SH}"; then
+		rm -f "${tmp}"
+		echo "install-uv: ${_UV_INSTALL_SH} failed" >&2
+		return 1
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then
+		sum="$(sha256sum <"${tmp}")"
+	else
+		sum="$(shasum -a 256 <"${tmp}")"
+	fi
+	if [ "${sum%% *}" != "${_UV_INSTALL_SHA256}" ]; then
+		rm -f "${tmp}"
+		echo "install-uv: ${_UV_INSTALL_SH} is not the file just-runit expects (sha256 ${sum%% *}); nothing was run" >&2
+		return 1
+	fi
+	local shim=""
+	if ! command -v sha256sum >/dev/null 2>&1; then
+		shim="$(mktemp -d "${TMPDIR:-/tmp}/uv-sum.XXXXXX")" || return 1
+		# shellcheck disable=SC2016  # the shim's own arguments
+		printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' >"${shim}/sha256sum"
+		chmod +x "${shim}/sha256sum"
+	fi
+	local rc=0
+	PATH="${shim:+${shim}:}${PATH}" sh "${tmp}" >&2 || rc=1
+	[ -z "${shim}" ] || rm -rf "${shim}"
+	if [ "${rc}" -ne 0 ]; then
 		rm -f "${tmp}"
 		echo "install-uv: ${_UV_INSTALL_SH} failed" >&2
 		return 1

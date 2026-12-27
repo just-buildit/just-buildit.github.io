@@ -81,9 +81,6 @@ log() {
 		  log
 	EOF
 
-	# Define a mapping of log entry type to color
-	local -A LOGFORMAT=([INFO]=white [WARNING]=yellow [DEBUG]=yellow [ERROR]=red [SUCCESS]=green)
-
 	# Initialize all referenced variables
 	local OPTARG=""
 	local OPTIND=0
@@ -91,7 +88,7 @@ log() {
 	local -i COLORS=0
 	[ -t 1 ] && COLORS=1
 	local LOGTYPE='INFO'
-	local LOGCOLOR="${LOGFORMAT[${LOGTYPE}]}"
+	local LOGCOLOR='white'
 	local RESOLUTION=""
 
 	# Specify options. Add ':' to start and after options that take arguments.
@@ -131,13 +128,18 @@ log() {
 
 		t)
 			LOGTYPE="${OPTARG}"
-			if [ -n "${LOGFORMAT[${LOGTYPE}]}" ]; then
-				LOGCOLOR="${LOGFORMAT[${LOGTYPE}]}"
-			else
+			# Not a table: macOS's bash 3.2 has no local -A.
+			case "${LOGTYPE}" in
+			INFO) LOGCOLOR=white ;;
+			WARNING | DEBUG) LOGCOLOR=yellow ;;
+			ERROR) LOGCOLOR=red ;;
+			SUCCESS) LOGCOLOR=green ;;
+			*)
 				echo "Invalid TYPE: ${LOGTYPE}"
 				echo "${HELP}"
 				return 1
-			fi
+				;;
+			esac
 			;;
 
 		c)

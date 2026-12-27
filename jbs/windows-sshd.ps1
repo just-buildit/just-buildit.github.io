@@ -144,6 +144,9 @@ param(
 )
 
 Set-StrictMode -Version Latest
+# It does not reach the NetFirewall, ScheduledTasks and other CIM cmdlets,
+# whose modules read their own: each call that changes something says
+# -ErrorAction Stop, or a refused change is reported as made.
 $ErrorActionPreference = 'Stop'
 # Write-Information rather than Write-Host: progress for a human that a
 # caller can still capture or silence. The preference makes it visible.
@@ -390,14 +393,14 @@ function Sync-SshdPortRule {
     param([string]$Name = 'OpenSSH-Server-In-TCP', [string[]]$RemoteAddress)
     if (-not (Get-NetFirewallRule -Name $Name -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -Name $Name -DisplayName 'OpenSSH SSH Server (sshd)' `
-            -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow | Out-Null
+            -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -ErrorAction Stop | Out-Null
     }
     if (-not $RemoteAddress) {
-        Set-NetFirewallRule -Name $Name -Enabled True -Profile Any
+        Set-NetFirewallRule -Name $Name -Enabled True -Profile Any -ErrorAction Stop
         $kept = @((Get-NetFirewallRule -Name $Name | Get-NetFirewallAddressFilter).RemoteAddress)
         return "  kept  firewall: port 22 from $($kept -join ', ') (--sshd-allow to change it)"
     }
-    Set-NetFirewallRule -Name $Name -Enabled True -Profile Any -RemoteAddress $RemoteAddress
+    Set-NetFirewallRule -Name $Name -Enabled True -Profile Any -RemoteAddress $RemoteAddress -ErrorAction Stop
     "  ok    firewall: port 22 from $($RemoteAddress -join ', ')"
 }
 
@@ -406,7 +409,7 @@ function Clear-OldWslRule {
     # them they are how this machine's WSL reaches port 22.
     if (-not (Get-NetFirewallRule -Name $OldWslRuleName -ErrorAction SilentlyContinue)) { return }
     if (-not (Get-NetFirewallRule -Name $WslRuleName -ErrorAction SilentlyContinue)) { return }
-    Remove-NetFirewallRule -Name $OldWslRuleName
+    Remove-NetFirewallRule -Name $OldWslRuleName -ErrorAction Stop
     Write-Information "  ok    firewall: rule $OldWslRuleName is now $WslRuleName"
 }
 
@@ -435,12 +438,12 @@ function Sync-WslSshdRule {
             ForEach-Object { $_.Name })
     if ($wslIf.Count -eq 0) { return $false }
     if (Get-NetFirewallRule -Name $WslRuleName -ErrorAction SilentlyContinue) {
-        Set-NetFirewallRule -Name $WslRuleName -Enabled True -Profile Any -InterfaceAlias $wslIf
+        Set-NetFirewallRule -Name $WslRuleName -Enabled True -Profile Any -InterfaceAlias $wslIf -ErrorAction Stop
     }
     else {
         New-NetFirewallRule -Name $WslRuleName -DisplayName 'OpenSSH Server (sshd) from WSL' `
             -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow `
-            -Profile Any -InterfaceAlias $wslIf | Out-Null
+            -Profile Any -InterfaceAlias $wslIf -ErrorAction Stop | Out-Null
     }
     Write-Information "  ok    firewall: port 22 from this machine's WSL ($($wslIf -join ', '))"
     Clear-OldWslRule
@@ -538,7 +541,7 @@ function Register-WslRescopeTask {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances Queue
     Register-ScheduledTask -TaskName $RescopeTaskName -TaskPath $TaskPath -Action $action `
-        -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Write-Information ("  ok    task $TaskPath$RescopeTaskName re-scopes $WslRuleName " +
         'whenever WSL rebuilds its adapter')
 }
@@ -577,7 +580,7 @@ function Register-KeyRefreshTask {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $KeyRefreshTaskName -TaskPath $TaskPath -Action $action `
-        -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Write-Information ("  ok    task $TaskPath$KeyRefreshTaskName re-reads " +
         "github.com/$GitHubUser.keys at startup and every $($KeyRefreshEvery.TotalHours) h")
 }
@@ -628,7 +631,7 @@ function Register-WslKeepAliveTask {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $KeepAliveTaskName -TaskPath $TaskPath -Action $action `
-        -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
+        -Trigger $triggers -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Write-Information ("  ok    task $TaskPath$KeepAliveTaskName keeps $User's default WSL " +
         "distro running from boot")
 }
@@ -697,7 +700,7 @@ function Clear-OldTask {
             continue
         }
         Stop-ScheduledTask -TaskPath $OldTaskPath -TaskName $old
-        Unregister-ScheduledTask -TaskPath $OldTaskPath -TaskName $old -Confirm:$false
+        Unregister-ScheduledTask -TaskPath $OldTaskPath -TaskName $old -Confirm:$false -ErrorAction Stop
         Write-Information "  ok    task $OldTaskPath$old is now $TaskPath$new"
     }
     Clear-OldWslRule

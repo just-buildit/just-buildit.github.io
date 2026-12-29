@@ -240,6 +240,49 @@ function Test-JbWingetInstalled {
         "0x{0:X8}); not treating that as absent" -f $rc)
 }
 
+function Get-JbWingetVersion {
+    <#
+    .SYNOPSIS
+        The installed version(s) of this exact winget id; nothing when
+        winget's table cannot be read.
+    .DESCRIPTION
+        `winget list` has no machine-readable form, and its header is
+        translated, so a row is read by the id itself: the version is what
+        follows the id. A version winget could only place in a range is two
+        words, "< 1.2", and is kept as such, so it equals no plain version.
+        A row whose id was cut short to fit the table has no match, and
+        returns nothing. pkg.sh's _winget_versions reads the same rows.
+    .EXAMPLE
+        Get-JbWingetVersion -Winget winget -Id Git.Git
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)][string]$Winget,
+        [Parameter(Mandatory)][string]$Id
+    )
+    $row = "^(?:.*\s)?$([regex]::Escape($Id))\s+((?:[<>]\s+)?\S+)"
+    # A redrawn progress line ends in a bare CR.
+    & $Winget list --id $Id --exact --source winget `
+        --accept-source-agreements --disable-interactivity 2> $null |
+        ForEach-Object { "$_" -split "`r" } |
+        ForEach-Object { if ($_ -cmatch $row) { $Matches[1] -replace '\s+', ' ' } }
+}
+
+function Test-JbWingetSameVersion {
+    <#
+    .SYNOPSIS
+        Are these one version to winget, which reads 1.2 and 1.2.0 alike?
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right
+    )
+    ($Left -replace '(\.0)+$') -ceq ($Right -replace '(\.0)+$')
+}
+
 function Get-JbVswhere {
     <#
     .SYNOPSIS

@@ -15,7 +15,7 @@ IFS=$'\n\t'
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _JBS_CACHE_DIR="${_CACHE_DIR}/jbs" # just-runit's own scripts
 _ME="$(basename "$0")"
-_VERSION="0.27.0"
+_VERSION="0.28.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -37,8 +37,8 @@ _JBS_BASE="${_JBS_ROOT}/v${_VERSION}"
 # just-runit and just-runit.ps1 are not here: a file cannot hold its own hash.
 # script-sums: begin
 _JBS_SUMS='0ddefd063dd7940522193a0f44d007218b6afb53d4989ea525a3bd8e32c64f7e  get-jrx.ps1
-d8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd  install-deps.ps1
-55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96  pkg.ps1
+ff3371d80862eccd11eb28f49b25f215fba9fc89d6dc81562ba23829a0d323e2  install-deps.ps1
+c3d69a54380a3bf279729bd730e502b6e453d83d4baadf4f2a672152b77f7738  pkg.ps1
 462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89  profile-template.ps1
 908b7b990166aa4e024109c4badd572cc41b4a9567858ae34ddb8ba641993079  secret.ps1
 d73b61467cf883510a27a2bd53c4a083ab5c44de8db677db600f3ad0e7045d35  setup-system.ps1
@@ -54,14 +54,14 @@ a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
 8fdd497aaae99500d835cb9880eeea6868f5ba2c474405f40fcb9e5bc72e4e31  get-jrx.sh
 7100f342c4610659145c23ec53c5d4b7df09be947d932a465f13c801d1825734  inspect.sh
-08fdb00495095ca998e698f0fc79bc61433af0da8054d9a3c049281f429e9b8c  install-deps.sh
+c92aeef7bb2786e06bdf7c470459e6c7248833da5a79ca8c635d6f0aaa9a7dfe  install-deps.sh
 b7a217dc98ea9faad1fa56ecfac8db4703425b1911ae00296e1cbefe678a147a  jbx-shell.sh
 b4f15028db403042b56f3052ea2329be384fbdab112ff0c84b5113608180d345  logging.sh
 41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh
 3646cc6c03d0e3caba1b302a342ba1632cd0ef83d4e0d2ccb2e86022873f7171  match.sh
 ab067562db9a1cd23a590f9396c3d73924b70294a93da5915027b912447555e2  network.sh
 08051f8bb228e11cfa08f7c2a94f9153d0c3813e2bbe8389c22e22eba8489aec  path.sh
-6711ef6dd52635eabf10bd6b0a5587898f73c65f3adbba3f425523a5b21c6956  pkg.sh
+74a9cd80c09d49047ba273e26e0418c230072ae41cf4e105e7b4ca7719f62e59  pkg.sh
 1f37ea540c62e21e411fe8529367e7c971724c4533ed384132f95dcaf6533cf4  profile-template.sh
 e398d935c0e8f56366f752255c070dedff41d7eeb8c5764643a64f29e11a8257  runner-host.sh
 80d7b84be602c81812872c6236458800d21c2aed921c976c1c22fe848bc01080  setup-system.sh

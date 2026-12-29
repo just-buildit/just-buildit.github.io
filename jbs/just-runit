@@ -15,7 +15,7 @@ IFS=$'\n\t'
 _CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/just-runit"
 _JBS_CACHE_DIR="${_CACHE_DIR}/jbs" # just-runit's own scripts
 _ME="$(basename "$0")"
-_VERSION="0.28.0"
+_VERSION="0.29.0"
 _DEFAULT_TTL=3600
 
 # Default namespace base URL (just-buildit org pages root).
@@ -54,7 +54,7 @@ a6af89c4c71d67c3c3e14c909bc0a923b561239b911eea1261ecec5b519c6467  format.sh
 d2e7eb76f66d24d85ff0c1d4c65d8dcf022da6eee563ff7498cc85ac9dd65da1  function-template.sh
 8fdd497aaae99500d835cb9880eeea6868f5ba2c474405f40fcb9e5bc72e4e31  get-jrx.sh
 7100f342c4610659145c23ec53c5d4b7df09be947d932a465f13c801d1825734  inspect.sh
-c92aeef7bb2786e06bdf7c470459e6c7248833da5a79ca8c635d6f0aaa9a7dfe  install-deps.sh
+027584b98dcec79d09b7674ba57ebf0fd7b01fbc2cb1a979108b3e6712285c93  install-deps.sh
 b7a217dc98ea9faad1fa56ecfac8db4703425b1911ae00296e1cbefe678a147a  jbx-shell.sh
 b4f15028db403042b56f3052ea2329be384fbdab112ff0c84b5113608180d345  logging.sh
 41f291de615d74c7c20098908308c69e620a79af03438a5cd0d5fc1404459182  make-run.sh
@@ -64,7 +64,7 @@ ab067562db9a1cd23a590f9396c3d73924b70294a93da5915027b912447555e2  network.sh
 74a9cd80c09d49047ba273e26e0418c230072ae41cf4e105e7b4ca7719f62e59  pkg.sh
 1f37ea540c62e21e411fe8529367e7c971724c4533ed384132f95dcaf6533cf4  profile-template.sh
 e398d935c0e8f56366f752255c070dedff41d7eeb8c5764643a64f29e11a8257  runner-host.sh
-80d7b84be602c81812872c6236458800d21c2aed921c976c1c22fe848bc01080  setup-system.sh
+63350ffa649ea54704e35afa441a2494bffd1183cd35c59e7c3fe4764846d7df  setup-system.sh
 df2e10cb4e5cc36c400526a373344470f840a26e4471e157b42715b2a9fdc51d  ssh-to-windows.sh
 b0f7d7841e2ff126b8b8d660552c0fdaff0b47b5cb446a6578934cb7820a9ca5  toml.sh
 55f4a8f7272ecc9786d4988e814f5cd97fb1e0e906a2a1d616cab785bae23748  update-path.sh

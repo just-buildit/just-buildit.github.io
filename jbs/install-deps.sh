@@ -997,6 +997,25 @@ _winget_pinned() {
 	echo "install-deps: warning: $2 is installed as ${_have:-a version winget did not show}, not the $3 asked for; left as it is" >&2
 }
 
+# _dnf_each PKG... -- after dnf refused the list: each package on its own.
+#
+# dnf installs nothing when one name has no match, so a name this release
+# lacks cost the machine every other package too (#82: EL8 has no `age`, and
+# was left without gcc, make and cmake). One at a time works on every dnf;
+# the switches that skip a missing name differ between dnf 4 and 5. The
+# names that failed are said last, and still fail the run.
+_dnf_each() {
+	local _p _bad=""
+	[ "$#" -gt 1 ] || return 1
+	echo "install-deps: dnf refused the list; installing each package on its own" >&2
+	for _p in "$@"; do
+		_run dnf install -y "${_p}" || _bad="${_bad:+${_bad} }${_p}"
+	done
+	[ -n "${_bad}" ] || return 0
+	echo "error: dnf could not install: ${_bad}" >&2
+	return 1
+}
+
 # ---------------------------------------------------------------------------
 # _do_install: run or print the install command for the detected section.
 # ---------------------------------------------------------------------------
@@ -1051,7 +1070,7 @@ _do_install() {
 		_run brew install "$@"
 		;;
 	dnf)
-		_run dnf install -y "$@"
+		_run dnf install -y "$@" || _dnf_each "$@"
 		;;
 	zypper)
 		_run zypper install -y "$@"

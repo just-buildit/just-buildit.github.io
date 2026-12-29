@@ -817,64 +817,74 @@ _sha256() {
 	fi
 }
 
-# _gh_install_binary -- download, verify and install gh. Returns 1 on any
-# failure, with nothing left installed: the archive is only unpacked once its
-# digest matches the one pinned in _gh_pinned_sha256.
-_gh_install_binary() {
-	local archive inner base tmp want got fetch
-	if ! archive="$(_gh_asset)"; then
-		_warn "no gh release for ${_UNAME_S}/${_UNAME_M}"
-		return 1
-	fi
-	base="${_GH_BASE}/v${_GH_VER}"
+# _release_install NAME VERSION BASE ARCHIVE SHA256 DIR FILE... -- download
+# BASE/ARCHIVE, check it against SHA256 and install each FILE, a path inside
+# the archive, into DIR. gh and age come this way. Returns 1 on any failure,
+# with nothing left installed: the archive is only unpacked once its digest
+# matches, and an empty SHA256 matches nothing.
+_release_install() {
+	local name="$1" ver="$2" base="$3" archive="$4" want="$5" dir="$6"
+	local tmp got fetch file ok=1
+	shift 6
 	if [[ ${DRY_RUN} -eq 1 ]]; then
-		_info "would download ${base}/${archive} and install gh to ${_GH_DIR}"
+		_info "would download ${base}/${archive} and install ${name} to ${dir}"
 		return 0
 	fi
 	if ! _have curl; then
-		_warn "curl not installed — cannot download gh"
+		_warn "curl not installed — cannot download ${name}"
 		return 1
 	fi
-	tmp="$(mktemp -d "${TMPDIR:-/tmp}/jb-gh.XXXXXX")"
+	tmp="$(mktemp -d "${TMPDIR:-/tmp}/jb-${name}.XXXXXX")"
 	_curl_retry_opts_init
 	_curl_tls_init
 	fetch=(curl -sSL --fail "${_CURL_RETRY_OPTS[@]}" --connect-timeout 30
 		"${_CURL_TLS[@]+"${_CURL_TLS[@]}"}")
-	_info "installing gh ${_GH_VER} (${_UNAME_S}/${_UNAME_M}) from ${base}"
+	_info "installing ${name} ${ver} (${_UNAME_S}/${_UNAME_M}) from ${base}"
 	if ! "${fetch[@]}" -o "${tmp}/${archive}" "${base}/${archive}"; then
-		_warn "could not download gh ${_GH_VER} from ${base}"
+		_warn "could not download ${name} ${ver} from ${base}"
 		rm -rf "${tmp}"
 		return 1
 	fi
 
-	want="$(_gh_pinned_sha256 "${archive}")" || want=""
 	got="$(_sha256 "${tmp}/${archive}")"
 	if [[ -z ${want} || ${want} != "${got}" ]]; then
-		_warn "gh ${archive} does not match the pinned SHA-256 (want '${want:-none}', got ${got})"
+		_warn "${name} ${archive} does not match the pinned SHA-256 (want '${want:-none}', got ${got})"
 		rm -rf "${tmp}"
 		return 1
 	fi
 
-	inner="${archive%.tar.gz}"
-	inner="${inner%.zip}"
 	case ${archive} in
 	*.zip) unzip -q "${tmp}/${archive}" -d "${tmp}" ;;
 	*) tar -xzf "${tmp}/${archive}" -C "${tmp}" ;;
 	esac
-	if mkdir -p "${_GH_DIR}" &&
-		install -m 0755 "${tmp}/${inner}/bin/gh" "${_GH_DIR}/gh"; then
-		_path_add "${_GH_DIR}"
-		_info "gh installed to ${_GH_DIR}/gh"
-		rm -rf "${tmp}"
-		return 0
-	fi
-	_warn "installing gh to ${_GH_DIR} failed"
+	mkdir -p "${dir}" || ok=0
+	for file in "$@"; do
+		[[ ${ok} -eq 0 ]] || install -m 0755 "${tmp}/${file}" "${dir}/" || ok=0
+	done
 	rm -rf "${tmp}"
-	return 1
+	if [[ ${ok} -eq 0 ]]; then
+		_warn "installing ${name} to ${dir} failed"
+		return 1
+	fi
+	_path_add "${dir}"
+	_info "${name} installed to ${dir}/${name}"
 }
 
-# step_gh -- gh is on PATH already: leave it alone. Native Windows: winget
-# put it there in deps. Otherwise install the pinned release.
+# _gh_install_binary -- the pinned gh release, through _release_install.
+_gh_install_binary() {
+	local archive want inner
+	if ! archive="$(_gh_asset)"; then
+		_warn "no gh release for ${_UNAME_S}/${_UNAME_M}"
+		return 1
+	fi
+	want="$(_gh_pinned_sha256 "${archive}")" || want=""
+	inner="${archive%.tar.gz}"
+	_release_install gh "${_GH_VER}" "${_GH_BASE}/v${_GH_VER}" "${archive}" \
+		"${want}" "${_GH_DIR}" "${inner%.zip}/bin/gh"
+}
+
+# step_gh -- gh is on PATH already: leave it alone. Otherwise install the
+# pinned release.
 step_gh() {
 	_head "gh — GitHub CLI"
 	# JRX_GH names the command to look for, so the suite can hide a real gh.
@@ -883,10 +893,6 @@ step_gh() {
 		return 0
 	fi
 	_pwsh_uname_init
-	if _on_native_windows; then
-		_result "gh:      skipped (native Windows: setup-system.ps1 has no gh step; gh is in its baseline winget list)"
-		return 0
-	fi
 	if ! _gh_asset >/dev/null; then
 		_result "gh:      skipped (no release for ${_UNAME_S}/${_UNAME_M})"
 		return 0
@@ -901,6 +907,68 @@ step_gh() {
 	else
 		_result "gh:      failed (see above; the ssh step will print the key command instead)"
 	fi
+}
+
+# ---------------------------------------------------------------------------
+# age — from its own release, on a dnf system that packages none (#82).
+#
+# EL8 has no `age`, in EPEL either, and EL9 has it only once EPEL is enabled.
+# The name in the baseline list then failed the step on every run, and
+# `just-runit secret` had no age backend. dnf is asked, rather than a list of
+# releases kept here: a repository somebody enables later is used.
+#
+# Pinned and checked like gh, whose comment above says why. The digests are
+# the ones GitHub shows for the release's archives. JRX_AGE names the command
+# to look for, and JRX_AGE_DIR, JRX_AGE_BASE and JRX_AGE_SHA256 are the
+# suite's, the last honored only with another base.
+# ---------------------------------------------------------------------------
+_AGE_VER="1.4.0"
+_AGE_DEFAULT_BASE="https://github.com/FiloSottile/age/releases/download"
+_AGE_BASE="${JRX_AGE_BASE:-${_AGE_DEFAULT_BASE}}"
+_AGE_DIR="${JRX_AGE_DIR:-${HOME}/.local/bin}"
+_AGE_BIN="${JRX_AGE:-age}"
+
+# _age_unpackaged -- true on a dnf system whose repositories have no age. An
+# age that rpm installed is dnf's; one from an earlier run of this step is
+# not, and dnf is asked again.
+_age_unpackaged() {
+	[[ "$(get-pkg-mgr 2>/dev/null)" == dnf ]] && _have dnf || return 1
+	if _have rpm && rpm -q age >/dev/null 2>&1; then
+		return 1
+	fi
+	! dnf -q list age >/dev/null 2>&1
+}
+
+# _age_install -- the pinned release, unless age is there already.
+_age_install() {
+	local arch want
+	if _have "${_AGE_BIN}"; then
+		_info "age already installed: $(command -v "${_AGE_BIN}")"
+		return 0
+	fi
+	_pwsh_uname_init
+	case "${_UNAME_M}" in
+	x86_64 | amd64)
+		arch=amd64
+		want=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+		;;
+	aarch64 | arm64)
+		arch=arm64
+		want=2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436
+		;;
+	*)
+		_warn "dnf has no age, and its release has no build for ${_UNAME_M}"
+		return 1
+		;;
+	esac
+	if [[ -n ${JRX_AGE_SHA256:-} && ${_AGE_BASE} != "${_AGE_DEFAULT_BASE}" ]]; then
+		_warn "using JRX_AGE_SHA256 instead of the pinned digest (JRX_AGE_BASE is ${_AGE_BASE})"
+		want="${JRX_AGE_SHA256}"
+	fi
+	_info "dnf has no age package here: taking age's own release"
+	_release_install age "${_AGE_VER}" "${_AGE_BASE}/v${_AGE_VER}" \
+		"age-v${_AGE_VER}-linux-${arch}.tar.gz" "${want}" "${_AGE_DIR}" \
+		age/age age/age-keygen
 }
 
 step_deps() {
@@ -919,12 +987,21 @@ step_deps() {
 		return 0
 	fi
 
-	local baseline ok=1 done_list="baseline toolchain"
+	local baseline list="${_BASELINE_TOML}" own_age=0
+	local ok=1 done_list="baseline toolchain"
+	if _age_unpackaged; then
+		own_age=1
+		list="${list//, \"age\"/}"
+	fi
 	baseline="$(mktemp "${TMPDIR:-/tmp}/jb-baseline.XXXXXX")"
-	printf '%s\n' "${_BASELINE_TOML}" >"${baseline}"
+	printf '%s\n' "${list}" >"${baseline}"
 	_install_manifest "${installer}" "${baseline}" "the baseline toolchain" ||
 		ok=0
 	rm -f "${baseline}"
+	# After the baseline, which brings the curl and tar this needs.
+	if [[ ${own_age} -eq 1 ]]; then
+		_age_install || ok=0
+	fi
 
 	# The machine file's package groups: it is a bootstrap.toml, so it goes
 	# to install-deps as it is, the same call as the baseline's.
@@ -2813,9 +2890,28 @@ _pwsh_icu() {
 # _pwsh_starts — true when the interpreter actually runs. Being on PATH is
 # not that: the tarball's pwsh resolves and then aborts without ICU, and an
 # "already installed" that only checked PATH reported it as fine.
+#
+# The redirection is on the function, not the command: bash itself reports a
+# child that aborted ("Aborted", with the whole command line), on its own
+# stderr.
 _pwsh_starts() {
-	"${_PWSH_BIN}" -NoProfile -NonInteractive -Command 'exit 0' \
-		>/dev/null 2>&1
+	"${_PWSH_BIN}" -NoProfile -NonInteractive -Command 'exit 0'
+} >/dev/null 2>&1
+
+# _pwsh_glibc_old -- true when this machine's glibc is too old for the
+# tarball, with the reason in _PWSH_SKIP. Only Linux arm64 has such a limit
+# in practice: PowerShell's own libpsl-native.so asks for GLIBC_2.33 there
+# and for 2.4 on x64, in 7.4, 7.5 and 7.6 alike, so no older pin helps (#83:
+# EL8 has 2.28). getconf answers nothing on musl, which has no such version.
+_pwsh_glibc_old() {
+	local ver
+	[[ ${_UNAME_S} == Linux ]] || return 1
+	[[ "$(_pwsh_arch)" == arm64 ]] || return 1
+	ver="$(getconf GNU_LIBC_VERSION 2>/dev/null)" || return 1
+	ver="${ver#glibc }"
+	[[ ${ver} =~ ^([0-9]+)[.]([0-9]+) ]] || return 1
+	((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] < 2033)) || return 1
+	_PWSH_SKIP="PowerShell on arm64 needs glibc 2.33, this system has ${ver}"
 }
 
 # ---------------------------------------------------------------------------
@@ -2842,6 +2938,14 @@ _pwsh_analyzer() {
 step_pwsh() {
 	_head "pwsh — PowerShell and PSScriptAnalyzer"
 	_pwsh_uname_init
+
+	# First of all, so that nothing is downloaded for it: 0.28.0 installed a
+	# pwsh here that aborts. One that does start is somebody's own build.
+	if _pwsh_glibc_old && ! { _have "${_PWSH_BIN}" && _pwsh_starts; }; then
+		_warn "${_PWSH_SKIP}"
+		_result "pwsh:    skipped (${_PWSH_SKIP})"
+		return 0
+	fi
 
 	# Before the PATH check, so a pwsh an earlier run left unable to start
 	# gets its runtime too. A failure here is reported by _pwsh_starts below,
@@ -2890,6 +2994,11 @@ step_pwsh() {
 			return 0
 			;;
 		esac
+		if [[ ${DRY_RUN} -eq 0 ]] && ! _pwsh_starts; then
+			_warn "pwsh was installed but does not start — run it to see why"
+			_result "pwsh:    failed (does not start)"
+			return 0
+		fi
 	fi
 
 	if _pwsh_analyzer; then

@@ -89,7 +89,7 @@
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
-$script:RunitVersion = '0.27.0'
+$script:RunitVersion = '0.28.0'
 $script:SiteRoot = 'https://just-buildit.github.io'
 $script:Pinned = '' # the hash the spec has, once it is known to have one
 # Each release has a folder of its own there, which never changes.
@@ -101,8 +101,8 @@ $script:DefaultBase = "$($script:SiteRoot)/jbs/v$($script:RunitVersion)"
 # script-sums: begin
 $script:JbsSums = @{
     'get-jrx.ps1' = '0ddefd063dd7940522193a0f44d007218b6afb53d4989ea525a3bd8e32c64f7e'
-    'install-deps.ps1' = 'd8ad71cf200d7947a0cc0f138e4930437093aedb9236c6a76a248cd3628b05fd'
-    'pkg.ps1' = '55974e2865782acfbabc0036d17069b2acc7564b322656c2880a5226ff7dfb96'
+    'install-deps.ps1' = 'ff3371d80862eccd11eb28f49b25f215fba9fc89d6dc81562ba23829a0d323e2'
+    'pkg.ps1' = 'c3d69a54380a3bf279729bd730e502b6e453d83d4baadf4f2a672152b77f7738'
     'profile-template.ps1' = '462622c3b7383d8de3e10e09240556cea4a2f685a6561db99cbf3123ead99f89'
     'secret.ps1' = '908b7b990166aa4e024109c4badd572cc41b4a9567858ae34ddb8ba641993079'
     'setup-system.ps1' = 'd73b61467cf883510a27a2bd53c4a083ab5c44de8db677db600f3ad0e7045d35'

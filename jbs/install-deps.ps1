@@ -59,6 +59,13 @@
     the package is left alone: Git.Git's installer refuses, unattended, to
     replace Microsoft's own build of Git.
 
+    `version = "2.10.25"` on a package's table installs that version. It
+    is not an upgrade or a downgrade: when another version is installed, a
+    note names both and it is left alone. Not with vs_requires.
+
+    A key of a package's table that this script does not know is named in a
+    warning, so a misspelled option is not silently without effect.
+
     Groups: every group in the file, unless [tools.install-deps] sets
     `groups = [...]`, unless -Group names them.
 
@@ -115,6 +122,15 @@ $InformationPreference = 'Continue'
 # report; it never decides success.
 $RebootCode = @(3010, -1978334967, -1978334966, -1978334965)
 
+# 0x8A150017 NO_MANIFEST_FOUND: the id exists, the --version asked for does
+# not. install-deps.sh sees its low byte, 23.
+$NoManifestCode = -1978335209
+
+# Every key a [GROUP.winget."ID"] table may hold, vs_requires_<arch> aside.
+# Any other is named in a warning. Same list as install-deps.sh's
+# _WINGET_KEYS; a test holds the two equal.
+$WingetKey = @('arch', 'provided_by', 'version', 'vs_requires')
+
 function Write-Plan {
     # One line of the plan. Write-Output, not Write-Information: a plan is
     # the OUTPUT of a dry run, and a caller pipes or captures it.
@@ -135,9 +151,11 @@ function Format-WingetLine {
     param(
         [Parameter(Mandatory)][string]$Winget,
         [Parameter(Mandatory)][string]$Id,
+        [string]$Version,
         [string]$Override
     )
     $line = "$Winget install --id $Id $((Get-JbWingetFlag) -join ' ')"
+    if ($Version) { $line += " --version $Version" }
     if ($Override) { $line += " --override `"$Override`"" }
     $line
 }
@@ -159,9 +177,11 @@ function Get-WingetEntry {
     .SYNOPSIS
         What this host installs for winget package Id of Group: Skip when
         the package's `arch` list leaves this host out, else Require, the
-        vs_requires ids that apply here, and ProvidedBy, the other winget
-        ids that will do in its place (`provided_by`). Each thing left out is named, with
-        why, in the dry run and the real run alike.
+        vs_requires ids that apply here, ProvidedBy, the other winget
+        ids that will do in its place (`provided_by`), and Version, the
+        pinned one, or empty. Each thing left out is named, with
+        why, in the dry run and the real run alike, and so is each key that
+        is not known.
     .DESCRIPTION
         vs_requires applies on every host; vs_requires_<arch> (one per name
         in $JbArch) only on that one, merged after it (#31):
@@ -189,11 +209,26 @@ function Get-WingetEntry {
     foreach ($k in $keys) {
         if ($k -clike 'vs_requires_*') {
             Assert-JbArch -Table $where -Key $k -Name $k.Substring('vs_requires_'.Length)
+        } elseif ($k -cnotin $WingetKey) {
+            Write-Note "warning: [$where] ${k}: unknown key, ignored (known: $($WingetKey -join ', '))"
+        }
+    }
+    $version = ''
+    if ('version' -cin $keys) {
+        $v = @($Document[$t]['version'])
+        # On a Windows command line, like an id: refused, never quoted.
+        if ($v.Count -ne 1 -or $v[0] -notmatch '^[A-Za-z0-9._+-]+$') {
+            throw "[$where] version: not one plain version: $($v -join ', ')"
+        }
+        $version = $v[0]
+        if (@($keys | Where-Object { $_ -clike 'vs_requires*' }).Count -gt 0) {
+            throw ("[$where] version: cannot be used with vs_requires, because " +
+                'adding a workload to an installed Visual Studio does not choose its version')
         }
     }
     if ($arch.Count -gt 0 -and $HostArch -cnotin $arch) {
         Write-Note "skip $Id`: $($arch -join ', ') only; this host is $HostArch"
-        return [pscustomobject]@{ Skip = $true; Require = @(); ProvidedBy = @() }
+        return [pscustomobject]@{ Skip = $true; Require = @(); ProvidedBy = @(); Version = '' }
     }
     $require = @(Get-JbTomlArray -Document $Document -Section $section -Key vs_requires)
     Assert-VsId -Table $where -Id $require
@@ -208,7 +243,7 @@ function Get-WingetEntry {
     }
     $by = @(Get-JbTomlArray -Document $Document -Section $section -Key provided_by)
     Assert-VsId -Table $where -Id $by -Key provided_by -What 'a winget id'
-    [pscustomobject]@{ Skip = $false; Require = $require; ProvidedBy = $by }
+    [pscustomobject]@{ Skip = $false; Require = $require; ProvidedBy = $by; Version = $version }
 }
 
 function Install-JbWingetBare {
@@ -216,15 +251,27 @@ function Install-JbWingetBare {
     .SYNOPSIS
         Install one winget id unless winget already lists it, or lists one
         of ProvidedBy, which is left as it is. $true when the id, or one
-        that provides it, is there afterwards.
+        that provides it, is there afterwards. With Version, that version is
+        installed; another one already there is named and left as it is,
+        since something else on the machine may want it.
     #>
-    param([string]$Winget, [string]$Id, [string[]]$ProvidedBy = @())
+    param([string]$Winget, [string]$Id, [string[]]$ProvidedBy = @(), [string]$Version)
     if ($DryRun) {
-        Write-Plan (Format-WingetLine -Winget $Winget -Id $Id)
+        Write-Plan (Format-WingetLine -Winget $Winget -Id $Id -Version $Version)
         return $true
     }
     if (Test-JbWingetInstalled -Winget $Winget -Id $Id) {
-        Write-Note "$Id already installed"
+        if (-not $Version) {
+            Write-Note "$Id already installed"
+            return $true
+        }
+        $have = @(Get-JbWingetVersion -Winget $Winget -Id $Id)
+        if (@($have | Where-Object { Test-JbWingetSameVersion $_ $Version }).Count -gt 0) {
+            Write-Note "$Id $Version already installed"
+        } else {
+            $what = $(if ($have.Count -gt 0) { $have -join ', ' } else { 'a version winget did not show' })
+            Write-Note "warning: $Id is installed as $what, not the $Version asked for; left as it is"
+        }
         return $true
     }
     foreach ($by in $ProvidedBy) {
@@ -233,15 +280,21 @@ function Install-JbWingetBare {
             return $true
         }
     }
-    Write-Note "installing $Id"
-    Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag))
+    $what = "$Id $Version".TrimEnd()
+    Write-Note "installing $what"
+    $pin = @(if ($Version) { '--version', $Version })
+    Invoke-JbWinget -Winget $Winget -Arguments (@('install', '--id', $Id) + @(Get-JbWingetFlag) + $pin)
     $rc = $LASTEXITCODE
     # The list probe, not $rc, decides: see the .DESCRIPTION.
     if (Test-JbWingetInstalled -Winget $Winget -Id $Id) {
         if ($rc -ne 0) { Write-Note "warning: $Id exit code $rc, but winget lists it: done" }
         return $true
     }
-    Write-Error "$Id`: winget install failed, exit code $rc" -ErrorAction Continue
+    if ($Version -and $rc -eq $NoManifestCode) {
+        Write-Error "$Id`: winget has no version $Version" -ErrorAction Continue
+        return $false
+    }
+    Write-Error "$what`: winget install failed, exit code $rc" -ErrorAction Continue
     $false
 }
 
@@ -378,7 +431,8 @@ foreach ($g in $Group) {
                 $ok = Install-JbWingetVisualStudio -Winget $winget -Id $id -Product $product `
                     -Require $require -NoPrompt:$Yes
             } else {
-                $ok = Install-JbWingetBare -Winget $winget -Id $id -ProvidedBy $entry.ProvidedBy
+                $ok = Install-JbWingetBare -Winget $winget -Id $id -ProvidedBy $entry.ProvidedBy `
+                    -Version $entry.Version
             }
         } catch {
             [Console]::Error.WriteLine("install-deps: error: $($_.Exception.Message)")

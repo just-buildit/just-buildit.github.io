@@ -55,6 +55,44 @@ _winget_installed() {
 	"$1" list --id "$2" --exact --disable-interactivity >/dev/null 2>&1
 }
 
+# ---------------------------------------------------------------------------
+# _winget_versions BIN ID -- the installed version(s) of this exact id, one
+# per line; nothing when winget's table cannot be read.
+#
+# `winget list` has no machine-readable form, and its header is translated,
+# so a row is read by the id itself: the version is what follows the id. A
+# version winget could only place in a range is two words, "< 1.2", and is
+# kept as such, so it equals no plain version. A row whose id was cut short
+# to fit the table has no match, and prints nothing. pkg.ps1's
+# Get-JbWingetVersion reads the same rows.
+# ---------------------------------------------------------------------------
+_winget_versions() {
+	local _out _l _i _v
+	local -a _t
+	_out="$("$1" list --id "$2" --exact --source winget \
+		--accept-source-agreements --disable-interactivity 2>/dev/null)" || return 0
+	# A redrawn progress line ends in a bare CR, and winget.exe's in CRLF.
+	while IFS= read -r _l; do
+		IFS=$' \t' read -r -a _t <<<"${_l}"
+		_v=""
+		for ((_i = 0; _i + 1 < ${#_t[@]}; _i++)); do
+			[ "${_t[_i]}" = "$2" ] || continue
+			_v="${_t[_i + 1]}"
+			case "${_v}" in '<' | '>') _v="${_v} ${_t[_i + 2]:-}" ;; esac
+		done
+		[ -z "${_v}" ] || printf '%s\n' "${_v}"
+	done <<<"${_out//$'\r'/$'\n'}"
+}
+
+# _winget_same_version A B -- are these one version to winget, which reads
+# 1.2 and 1.2.0 alike?
+_winget_same_version() {
+	local _a="$1" _b="$2"
+	while [[ ${_a} == *.0 ]]; do _a="${_a%.0}"; done
+	while [[ ${_b} == *.0 ]]; do _b="${_b%.0}"; done
+	[ "${_a}" = "${_b}" ]
+}
+
 # The flags every winget install carries (install-deps and install-uv), bare id or not: no prompt for an
 # agreement or a source, so a run never stops to ask.
 _WINGET_INSTALL_FLAGS=(

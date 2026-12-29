@@ -430,6 +430,12 @@ _winget_records_load() {
 	_WINGET_RECORDS_READ=1
 }
 
+# Every key a [GROUP.winget."ID"] table may hold, vs_requires_<arch> aside.
+# Any other is named in a warning, so a misspelled option is not silently
+# without effect. Same list as install-deps.ps1's $WingetKey; a test holds
+# the two equal.
+_WINGET_KEYS=(arch provided_by version vs_requires)
+
 # _in_list NAME ITEM... -- is NAME one of the ITEMs?
 _in_list() {
 	local _n="$1" _x
@@ -443,13 +449,16 @@ _in_list() {
 # _winget_entry GROUP ID -- settle what this host installs for winget
 # package ID of GROUP. Sets _ENTRY_SKIP to 1 when the package's `arch` list
 # leaves this host out, _ENTRY_REQ to the vs_requires ids that apply
-# here: vs_requires, then vs_requires_<host>, and _ENTRY_BY to the other
-# winget ids that will do in its place (`provided_by`). Returns 1 on an unknown
-# architecture name or a bad id. Globals rather than output, so the skip
+# here: vs_requires, then vs_requires_<host>, _ENTRY_BY to the other
+# winget ids that will do in its place (`provided_by`), and _ENTRY_VERSION
+# to the pinned version, or empty. Warns of a key it does not know. Returns 1
+# on an unknown architecture name, a bad id or a bad version. Globals rather than output, so the skip
 # lines it prints are not captured.
 _winget_entry() {
 	local _g="$1" _id="$2" _tbl="$1.winget.$2" _t _k _kind _v _a _host _i _r _reqs
+	local _vs="" _unknown=" "
 	local -a _arch=() _per_a=() _per_v=()
+	_ENTRY_VERSION=""
 	_ENTRY_SKIP=0
 	_ENTRY_REQ=()
 	_ENTRY_BY=()
@@ -470,8 +479,32 @@ _winget_entry() {
 			_ENTRY_BY+=("${_v}")
 			continue
 			;;
-		vs_requires_*) _a="${_k#vs_requires_}" ;;
-		*) continue ;;
+		version)
+			# On a Windows command line, like an id: refused, never
+			# quoted. An array is one record per element, or kind e.
+			if [ "${_kind}" = a ] || [ "${_kind}" = e ] ||
+				! [[ ${_v} =~ ^[A-Za-z0-9._+-]+$ ]]; then
+				echo "error: [${_g}.winget.\"${_id}\"] version: not one plain version: ${_v}" >&2
+				return 1
+			fi
+			_ENTRY_VERSION="${_v}"
+			continue
+			;;
+		vs_requires)
+			_vs=1
+			continue
+			;;
+		vs_requires_*)
+			_vs=1
+			_a="${_k#vs_requires_}"
+			;;
+		*)
+			# Once per key: an array is one record per element.
+			[[ ${_unknown} == *" ${_k} "* ]] && continue
+			_unknown+="${_k} "
+			echo "install-deps: warning: [${_g}.winget.\"${_id}\"] ${_k}: unknown key, ignored (known: $(_vs_join "${_WINGET_KEYS[@]}"))" >&2
+			continue
+			;;
 		esac
 		# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
 		if ! _in_list "${_a}" "${_JB_ARCHES[@]}"; then
@@ -486,6 +519,10 @@ _winget_entry() {
 			_per_v+=("${_v}")
 		fi
 	done <<<"${_WINGET_RECORDS}"
+	if [ -n "${_ENTRY_VERSION}" ] && [ -n "${_vs}" ]; then
+		echo "error: [${_g}.winget.\"${_id}\"] version: cannot be used with vs_requires, because adding a workload to an installed Visual Studio does not choose its version" >&2
+		return 1
+	fi
 	if [ "${#_arch[@]}" -gt 0 ] && ! _in_list "${_host}" "${_arch[@]}"; then
 		echo "install-deps: skip ${_id}: $(_vs_join "${_arch[@]}") only; this host is ${_host}" >&2
 		_ENTRY_SKIP=1
@@ -944,6 +981,22 @@ _run() {
 	fi
 }
 
+# _winget_pinned BIN ID VERSION -- ID is installed: say whether as VERSION.
+# Another version is named and left as it is, since something else on the
+# machine may want it.
+_winget_pinned() {
+	local _v _have=""
+	while IFS= read -r _v; do
+		[ -n "${_v}" ] || continue
+		if _winget_same_version "${_v}" "$3"; then
+			echo "install-deps: $2 $3 already installed" >&2
+			return 0
+		fi
+		_have="${_have:+${_have}, }${_v}"
+	done < <(_winget_versions "$1" "$2")
+	echo "install-deps: warning: $2 is installed as ${_have:-a version winget did not show}, not the $3 asked for; left as it is" >&2
+}
+
 # ---------------------------------------------------------------------------
 # _do_install: run or print the install command for the detected section.
 # ---------------------------------------------------------------------------
@@ -1007,7 +1060,8 @@ _do_install() {
 		_run apk add "$@"
 		;;
 	winget)
-		local _w _p _by
+		local _w _p _by _rc
+		local -a _cmd
 		if ! _w="$(winget-bin)"; then
 			echo "error: winget not found (looked for winget, then" >&2
 			echo "       winget.exe). It ships with App Installer on Windows" >&2
@@ -1036,7 +1090,11 @@ _do_install() {
 			# a machine with no winget at all, which is where a manifest is
 			# usually checked.
 			if [ "${DRY_RUN}" -eq 0 ] && _winget_installed "${_w}" "${_p}"; then
-				echo "install-deps: ${_p} already installed" >&2
+				if [ -n "${_ENTRY_VERSION}" ]; then
+					_winget_pinned "${_w}" "${_p}" "${_ENTRY_VERSION}"
+				else
+					echo "install-deps: ${_p} already installed" >&2
+				fi
 				continue
 			fi
 			if [ "${DRY_RUN}" -eq 0 ]; then
@@ -1047,7 +1105,19 @@ _do_install() {
 				done
 			fi
 			# shellcheck disable=SC2154  # assigned in pkg.sh, sourced above
-			_run "${_w}" install --id "${_p}" "${_WINGET_INSTALL_FLAGS[@]}"
+			_cmd=(install --id "${_p}" "${_WINGET_INSTALL_FLAGS[@]}")
+			[ -z "${_ENTRY_VERSION}" ] || _cmd+=(--version "${_ENTRY_VERSION}")
+			_rc=0
+			_run "${_w}" "${_cmd[@]}" || _rc=$?
+			[ "${_rc}" -ne 0 ] || continue
+			# 23 is the low byte of 0x8A150017, NO_MANIFEST_FOUND: the id
+			# exists, the --version asked for does not.
+			if [ -n "${_ENTRY_VERSION}" ] && [ "${_rc}" -eq 23 ]; then
+				echo "error: ${_p}: winget has no version ${_ENTRY_VERSION}" >&2
+			else
+				echo "error: ${_p}${_ENTRY_VERSION:+ ${_ENTRY_VERSION}}: winget install failed, exit code ${_rc}" >&2
+			fi
+			exit "${_rc}"
 		done
 		;;
 	*)

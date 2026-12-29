@@ -357,6 +357,26 @@ jobs:
           grep -q "after:  *D tracked" "$tmp/log" || { cat "$tmp/log"; echo "::error::foreign-owned: not named"; exit 1; }
           git -C "$tmp" checkout -q -- tracked
 
+          # Without cmp and diff (a bare almalinux:8, #382): a clean run
+          # passes, and one that dirties the tree is still named. $bare is
+          # PATH with every tool but those two; the first of a name wins.
+          bare="$(mktemp -d)"
+          (IFS=:; for d in $PATH; do for f in "$d"/*; do
+            case "${f##*/}" in cmp|diff) continue;; esac
+            [ -e "$bare/${f##*/}" ] || ln -s "$f" "$bare/" 2>/dev/null || true
+          done; done)
+          for t in cmp diff; do
+            if (PATH="$bare"; command -v "$t"); then echo "::error::$t is still on the bare PATH"; exit 1; fi
+          done
+          mk '@true'
+          PATH="$bare" make -C "$tmp" test > "$tmp/log" 2>&1 \
+            || { cat "$tmp/log"; echo "::error::a clean run failed without cmp"; exit 1; }
+          mk '@touch bare-litter'
+          if PATH="$bare" make -C "$tmp" test > "$tmp/log" 2>&1; then
+            cat "$tmp/log"; echo "::error::litter passed without cmp"; exit 1
+          fi
+          grep -q "after:  *?? bare-litter" "$tmp/log" || { cat "$tmp/log"; echo "::error::without diff: not named"; exit 1; }
+
           # `make -n test` shows the suite and runs nothing: the guard's
           # sub-make is visible to a dry run (`+`), so a plan reader sees TEST_CMD.
           mk 'touch ran-the-suite' 'touch ran-fast'

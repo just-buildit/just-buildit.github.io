@@ -1316,6 +1316,34 @@ class TestTheWorkflow(unittest.TestCase):
                     self.assertIn("dispatch token actions-token", calls)
                     self.assertNotIn("dispatch token app-token", calls)
 
+    def test_the_default_branch_lands_on_its_current_tip(self):
+        """A pin commit on the built sha carries that sha's workflow files,
+        and GitHub refuses the push once the default branch has changed one
+        (#379). Sabotage: build ci/repin-image from the checked-out sha."""
+        for landing in ("pr", "branch"):
+            with self.subTest(landing=landing):
+                rc, calls, out = self._land(ref="main", via_app=True,
+                                            landing=landing, tip=self.TIP)
+                self.assertEqual(rc, 0, out)
+                order = [calls.index(c) for c in (
+                    "git fetch -q --depth=1 origin refs/heads/main",
+                    f"git checkout -q --detach {self.TIP}",
+                    f"make check pin={self.PIN}",
+                    "git switch -C ci/repin-image",
+                    "git push -f origin HEAD:ci/repin-image")]
+                self.assertEqual(order, sorted(order), calls)
+
+    def test_the_default_branch_is_judged_as_any_other(self):
+        """A pin that moved stops green; a failed compare or a tip the image
+        was not built from is red. None of them pushes."""
+        for kw, red in (({"diff_rc": 1}, False), ({"diff_rc": 128}, True),
+                        ({"check_rc": 1}, True)):
+            with self.subTest(**kw):
+                rc, calls, out = self._land(ref="main", via_app=True,
+                                            tip=self.TIP, **kw)
+                self.assertEqual(rc != 0, red, out)
+                self.assertEqual(self._verb(calls, "git", "push"), [])
+
     def test_pr_landing_opens_the_repin_pr(self):
         rc, calls, out = self._land(ref="main", via_app=True, landing="pr")
         self.assertEqual(rc, 0, out)

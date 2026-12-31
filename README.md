@@ -170,6 +170,23 @@ opens a pull request that merges itself once CI passes.
 CI compares every one of these files with just-runit's tags, on every pull
 request. To change a script, change it in just-runit and release it.
 
+## Other projects' scripts
+
+An alias in `aliases.toml` may name another project's script, such as
+`get-doppler`. The site serves a copy, because raw.githubusercontent.com
+refuses shared addresses with 403. The copy's path names its source:
+`tools/<owner>/<repo>/<commit>/<path>`.
+
+To move an alias to another commit of its project:
+
+```sh
+python3 scripts/served-tools.py repin get-doppler <full commit id>
+```
+
+CI compares every copy with the project's file at that commit, requires the
+commit to be on the project's default branch, and requires the alias to carry
+the copy's hash.
+
 ## Local edits
 
 `aliases.toml`, `index.html` and `standard.mk` are hand-edited in this

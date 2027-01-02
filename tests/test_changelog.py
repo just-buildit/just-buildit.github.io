@@ -893,6 +893,78 @@ class ReleaseBranch(unittest.TestCase):
         self.assertIn("### Added\n\n- **new.**", text)
         self.assertFalse((self.r.root / "changelog.d/added/new.md").exists())
 
+    def test_the_default_base_is_origin_main_from_any_branch(self) -> None:
+        # Unchanged by RELEASE_BASE: the checkout's own commits stay out.
+        self.r.git("checkout", "-q", "-b", "mine")
+        self.r.write("mine.txt", "mine\n")
+        self.r.commit("mine")
+        p = self.make("release-branch", "VERSION=0.99.0")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(
+            self.r.git("rev-parse", "HEAD"),
+            self.r.git("rev-parse", "origin/main"),
+        )
+
+    def data_branch(self, start: str) -> None:
+        """``bench``: a commit with a fragment of its own, on *start*."""
+        self.r.git("fetch", "-q", "origin", "main")
+        self.r.git("checkout", "-q", "-b", "bench", start)
+        self.r.write("bench.txt", "42\n")
+        self.r.write("changelog.d/fixed/data.md", "- **data.**\n")
+        self.r.commit("data")
+        self.r.git("checkout", "-q", "main")
+
+    def test_a_base_on_top_of_main_is_under_the_bump(self) -> None:
+        self.data_branch("origin/main")
+        p = self.make("release-branch", "VERSION=0.99.0", "RELEASE_BASE=bench")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(
+            self.r.git("rev-parse", "HEAD"), self.r.git("rev-parse", "bench")
+        )
+        self.assertEqual(self.r.read("bench.txt"), "42\n")
+        text = self.r.read("CHANGELOG.md")
+        self.assertIn("- **data.**", text)
+        self.assertIn("- **new.**", text)
+
+    def test_the_version_is_asked_of_the_base(self) -> None:
+        # The base may hold the one fragment that decides the kind.
+        self.data_branch("origin/main")
+        self.r.git("checkout", "-q", "bench")
+        self.r.git("rm", "-q", "changelog.d/added/new.md")
+        self.r.commit("no addition left")
+        self.r.git("checkout", "-q", "main")
+        p = self.make("release-branch", "VERSION=0.98.4", "RELEASE_BASE=bench")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("0.98.4 is the next PATCH over v0.98.3", p.stdout)
+
+    def test_a_base_without_all_of_main_is_refused(self) -> None:
+        # Cut from the clone's stale main: origin's is one commit ahead, and
+        # only the fetch this target makes knows it.
+        self.data_branch("main")
+        p = self.make("release-branch", "VERSION=0.99.0", "RELEASE_BASE=bench")
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("bench does not contain origin/main", p.stdout)
+        self.assertIn("git rebase origin/main bench", p.stdout)
+        self.assert_untouched("0.99.0")
+
+    def test_an_empty_or_unknown_base_is_refused(self) -> None:
+        for base, says in (
+            ("", "RELEASE_BASE is empty"),
+            (" ", "RELEASE_BASE is empty"),
+            ("nope", "nope is not a branch or commit here"),
+        ):
+            with self.subTest(base=base):
+                p = self.make(
+                    "release-branch", "VERSION=0.99.0", f"RELEASE_BASE={base}"
+                )
+                self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(says, p.stdout)
+                self.assert_untouched("0.99.0")
+        # Exported empty is the same mistake, not "use the default".
+        p = self.make("release-branch", "VERSION=0.99.0", RELEASE_BASE="")
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("RELEASE_BASE is empty", p.stdout)
+
     def test_a_major_is_cut_only_by_a_typed_decision(self) -> None:
         # From the environment MAJOR carries no evidence it was meant, the
         # reason a bare VERSION is refused there too.

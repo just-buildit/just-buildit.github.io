@@ -83,6 +83,10 @@ entry verbatim, starting with `- `.
     a skipped number is refused. A MAJOR (`1.0.0` is one) is a decision:
     `MAJOR=1` on the command line. To ask the same question alone:
     `make changelog-version-check VERSION=x.y.z`.
+- `make release-branch VERSION=x.y.z RELEASE_BASE=bench/x.y.z` starts from
+    that branch instead of origin/main, so a release carries its data and its
+    bump in one PR. A base that does not contain origin/main is refused, and
+    so is an empty one, before any branch is made.
 - CI must pass the PR's base as `CHANGELOG_BASE`, with `fetch-depth: 0`.
 
 ### A dnf base in `CI_IMAGE_BASES` (`almalinux:8`)
